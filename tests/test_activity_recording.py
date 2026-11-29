@@ -87,7 +87,7 @@ class ActivityRecordingTest(CoreTest):
             self.assertEqual(result["created"], [])
             self.assertEqual(result["skipped"], 0)
         self.assertEqual(self.core.toolbox_stats()["task_outcomes"]["signals"], 0)
-        self.assertEqual(self.core.store.schema_version, 7)
+        self.assertEqual(self.core.store.schema_version, 8)
 
     def test_failed_call_only_changes_activity_total_not_existing_projections(self) -> None:
         saved = self.save()

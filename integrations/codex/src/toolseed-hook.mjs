@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import {appendFileSync, readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {parseArgs} from 'node:util';
 import {handlePostToolUse} from './opportunities.mjs';
 import {handleWorkflow, workflowCanceled} from './workflow.mjs';
+import {loadAcceptanceConfig} from './acceptance.mjs';
 import {defaultLogDir, defaultStateDir, resolveCodexHome} from './paths.mjs';
 
 function trace(line) {
@@ -29,11 +31,16 @@ function parseOptions(argv) {
       python: {type: 'string'},
       'data-dir': {type: 'string'},
       namespace: {type: 'string'},
+      catalog: {type: 'string'},
       'no-recall': {type: 'boolean', default: false},
       'no-learning': {type: 'boolean', default: false},
+      'acceptance-config': {type: 'string'},
     },
   });
   const threshold = Number(values.threshold);
+  const codexHome = resolveCodexHome(values['codex-home']);
+  const acceptancePath = values['acceptance-config'] ? String(values['acceptance-config'])
+    : process.env.TOOLSEED_CODEX_ACCEPTANCE || join(codexHome, 'toolseed-acceptance.json');
   return {
     mcpServer: String(values['mcp-server'] || 'toolseed'),
     threshold: Number.isSafeInteger(threshold) && threshold >= 1 && threshold <= 20 ? threshold : 3,
@@ -42,7 +49,12 @@ function parseOptions(argv) {
     namespace: values.namespace,
     recall: !values['no-recall'],
     learning: !values['no-learning'],
-    codexHome: resolveCodexHome(values['codex-home']),
+    acceptance: loadAcceptanceConfig(acceptancePath),
+    codexHome,
+    // The catalog location is fixed by process configuration, never by a model
+    // search argument. A missing file simply means no host summaries.
+    catalogPath: values.catalog ? String(values.catalog)
+      : process.env.TOOLSEED_CODEX_CATALOG || join(codexHome, 'toolseed-catalog.json'),
     stateDir: values['state-dir'] ? String(values['state-dir']) : defaultStateDir(resolveCodexHome(values['codex-home'])),
     logDir: values['no-log'] ? undefined
       : values['log-dir'] ? String(values['log-dir']) : defaultLogDir(resolveCodexHome(values['codex-home'])),
@@ -81,8 +93,13 @@ async function main() {
   }
   try {
     const input = readInput();
-    const workflow = await handleWorkflow(input, options);
-    const opportunity = workflowCanceled(input, options) ? {} : await handlePostToolUse(input, options);
+    // Compute the independent opportunity hint first so the workflow can
+    // budget the exact final additionalContext, including a threshold-1 L1
+    // hint that is appended after the workflow's own recall parts.
+    const canceled = workflowCanceled(input, options);
+    const opportunity = canceled ? {} : await handlePostToolUse(input, options);
+    const opportunityContext = opportunity.hookSpecificOutput?.additionalContext;
+    const workflow = await handleWorkflow(input, {...options, finalContextSuffix: opportunityContext});
     const parts = [workflow, opportunity].map(value => value.hookSpecificOutput?.additionalContext).filter(Boolean);
     output = parts.length ? {hookSpecificOutput: {hookEventName: input.hook_event_name,
       additionalContext: parts.join('\n\n')}} : {};

@@ -18,7 +18,7 @@ python -m toolseed install codex --ref /path/to/ToolSeed --repair --codex-home /
 
 ## 结构化错误教学
 
-Schema v7 为版本新增可空 `knowledge_json`。新学习的 method、triggers、aliases、pitfalls、tool_recipes、checks 和后续增量修订结构与正文一起保存，交付时返回 `result.experience`。结构必须通过格式检查并能精确还原正文，不能用失配的结构豁免内容审查。
+Schema v7 为版本新增可空 `knowledge_json`。新学习的 method、triggers、aliases、pitfalls、tool_recipes、checks 和后续增量修订结构与正文一起保存，交付时可通过显式 `options.view=structured`（或兼容 `legacy`）取得 `result.experience`。结构必须通过格式检查并能精确还原正文，不能用失配的结构豁免内容审查。
 
 - 推荐方法、观察、应对、工具用法、别名和验证检查继续接受内容门禁。
 - 仅在 `pitfalls.attempt` 中出现的高影响操作可作为反例保留原文，以 JSON 引用并明确标注“错误材料，禁止执行”。首次仍是候选，`content_review.status=verification_required`；独立版本验证通过后，才允许通过既有提升流程成为可复用版本。

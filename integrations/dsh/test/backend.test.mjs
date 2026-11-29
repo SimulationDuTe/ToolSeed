@@ -78,7 +78,7 @@ c=ToolSeed(sys.argv[1]); s=c.toolbox_save(candidate(),'native fixture'); c.toolb
     const saved=JSON.parse((await execute(python,['-X','utf8','-c',seed,dir],{cwd:root,windowsHide:true})).stdout);
     const read=createReader({python,dataDir:dir});
     const status=await read('/api/overview',{});
-    assert.equal(status.counts.capabilities,1);assert.equal(status.database.schema,6);
+    assert.equal(status.counts.capabilities,1);assert.equal(status.database.schema,8);
     assert.equal(status.adoption,null);
     const caps=await read('/api/capabilities',{q:saved.capability_id});assert.equal(caps.total,1);
     const detail=await read('/api/capability',{id:saved.capability_id});assert.equal(detail.versions[0].content_hash,saved.content_hash);

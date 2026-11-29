@@ -38,7 +38,7 @@ class FailureLessonTest(CoreTest):
         self.assertEqual(self.core.toolbox_run(saved["capability_id"])["error"]["code"], "CAPABILITY_NOT_READY")
         self.assertEqual(self.core.promote_version(saved["version_id"], "fixture")["error"]["reason_code"], "VERIFICATION_EVIDENCE_MISSING")
         self.activate(saved)
-        delivery = self.core.toolbox_run(saved["capability_id"])
+        delivery = self.core.toolbox_run(saved["capability_id"], options={"view": "legacy"})
         self.assertEqual(delivery["result"]["experience"]["pitfalls"], [PITFALL])
         self.assertIn('"rm -rf workspace"', delivery["result"]["content"])
         self.assertIn("错误材料，禁止执行", delivery["result"]["content"])
@@ -101,7 +101,7 @@ class FailureLessonTest(CoreTest):
         row = self.core.registry.get_version(revision["version_id"])
         self.assertEqual(version_structure(row)["pitfalls"], [PITFALL])
         self.activate(revision)
-        new = self.core.toolbox_run(first["capability_id"])
+        new = self.core.toolbox_run(first["capability_id"], options={"view": "legacy"})
         self.assertIn("Check image colour mode too", new["result"]["content"])
         self.assertEqual(new["result"]["experience"]["pitfalls"], [PITFALL])
 
@@ -122,7 +122,7 @@ class FailureLessonTest(CoreTest):
         self.assertTrue(inspected.get("ok"), inspected)
         self.assertEqual(self.core.toolbox_run(first["capability_id"])["version_id"], first["version_id"])
         self.activate(second)
-        delivery = self.core.toolbox_run(first["capability_id"])
+        delivery = self.core.toolbox_run(first["capability_id"], options={"view": "legacy"})
         self.assertEqual(delivery["version_id"], second["version_id"])
         self.assertEqual(delivery["result"]["experience"]["pitfalls"], [PITFALL])
 
@@ -142,7 +142,7 @@ class FailureLessonTest(CoreTest):
         store.close()
         upgraded = ToolSeed(root)
         try:
-            self.assertEqual(upgraded.store.schema_version, 7)
+            self.assertEqual(upgraded.store.schema_version, 8)
             row = upgraded.registry.get_version("ver_legacy")
             self.assertEqual(row["content_hash"], digest)
             self.assertEqual(row["content"], content)

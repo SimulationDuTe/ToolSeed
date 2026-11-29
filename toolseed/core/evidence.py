@@ -9,9 +9,10 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .registry import new_id, now
+from .registry import STATUS_READY, new_id, now
 from .storage import Store
 
 OUTCOMES = ("success", "failure", "partial", "unknown")
@@ -58,11 +59,45 @@ EVENT_DUPLICATE = "duplicate_save"
 EVENT_TOOL_FAILED = "tool_call_failed"
 
 ACTION_REVALIDATE_EVIDENCE = "revalidate_evidence"
+ACTION_REVIEW_DUPLICATE = "review_duplicate"
+ACTION_REVIEW_REVISION = "review_revision"
+ACTION_REVIEW_DEPENDENCY = "review_dependency_change"
+CATEGORY_DUPLICATE = "duplicate"
+CATEGORY_EVIDENCE = "evidence_or_dependency"
+CATEGORY_REVISION = "pending_revision"
+CATEGORY_FAILURE = "repeated_failure"
+MAINTENANCE_CATEGORIES = (
+    CATEGORY_DUPLICATE,
+    CATEGORY_EVIDENCE,
+    CATEGORY_REVISION,
+    CATEGORY_FAILURE,
+)
+MAINTENANCE_CATEGORY_ALIASES = {
+    "duplicate": CATEGORY_DUPLICATE,
+    "duplicates": CATEGORY_DUPLICATE,
+    "疑似重复": CATEGORY_DUPLICATE,
+    "evidence": CATEGORY_EVIDENCE,
+    "evidence_or_dependency": CATEGORY_EVIDENCE,
+    "stale_evidence": CATEGORY_EVIDENCE,
+    "dependency_change": CATEGORY_EVIDENCE,
+    "证据过期": CATEGORY_EVIDENCE,
+    "依赖变化": CATEGORY_EVIDENCE,
+    "revision": CATEGORY_REVISION,
+    "revisions": CATEGORY_REVISION,
+    "pending_revision": CATEGORY_REVISION,
+    "待审修订": CATEGORY_REVISION,
+    "failure": CATEGORY_FAILURE,
+    "failures": CATEGORY_FAILURE,
+    "repeated_failure": CATEGORY_FAILURE,
+    "repeated_failures": CATEGORY_FAILURE,
+    "重复失败": CATEGORY_FAILURE,
+}
 # A revalidate_evidence decision freezes this key to the assessment-table offset it
 # was created at. Revalidation freshness is then an offset comparison inside the one
 # `evidence_validity_assessments` table -- where rowid is monotonic -- instead of a
 # wall-clock comparison between two different tables.
 ASSESSMENT_WATERMARK_KEY = "assessment_watermark"
+VERIFICATION_WATERMARK_KEY = "verification_watermark"
 REVALIDATION_GENERATION_KEY = "revalidation_generation"
 EVENT_DEDUP_BASELINE = "maintenance_dedup_baseline"
 
@@ -610,12 +645,15 @@ class Evidence:
         result: list[dict[str, Any]] = []
         for version_id, evidence_ids in groups.items():
             version = self.store.db.execute(
-                "SELECT capability_id FROM capability_versions WHERE version_id = ?",
+                "SELECT v.capability_id, c.namespace FROM capability_versions v "
+                "JOIN capabilities c ON c.capability_id = v.capability_id "
+                "WHERE v.version_id = ?",
                 (version_id,),
             ).fetchone()
             result.append(
                 {
                     "capability_id": version["capability_id"] if version else None,
+                    "namespace": version["namespace"] if version else "global",
                     "version_id": version_id,
                     "evidence_ids": evidence_ids,
                     "count": len(evidence_ids),
@@ -623,7 +661,599 @@ class Evidence:
             )
         return result
 
-    def maintenance_report(self, failure_threshold: int = 2) -> dict[str, Any]:
+    def _maintenance_current_versions(self, namespace: str | None = None) -> list[Any]:
+        query = (
+            "SELECT v.version_id, v.capability_id, v.version_number, v.content_hash, "
+            "v.manifest_json, c.namespace, c.current_version_id "
+            "FROM capability_versions v JOIN capabilities c "
+            "ON c.capability_id = v.capability_id "
+            "WHERE v.status = ? AND c.current_version_id = v.version_id "
+            "AND c.archived_at IS NULL AND c.quarantined_at IS NULL"
+        )
+        params: list[Any] = [STATUS_READY]
+        if namespace is not None:
+            query += " AND c.namespace = ?"
+            params.append(namespace)
+        query += " ORDER BY c.namespace, v.capability_id, v.version_number"
+        return self.store.db.execute(query, params).fetchall()
+
+    @staticmethod
+    def _fact_digest(value: Any) -> str:
+        encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    def exact_duplicate_groups(self, namespace: str | None = None) -> dict[str, Any]:
+        """Group current ready versions by the step-5 exact keys, without bodies.
+
+        The supplementary key table is the only source of duplicate facts here.
+        No method content is selected, and no member is compared against another
+        member; versions are partitioned by stored key hash.
+        """
+        has_keys = self.store.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dedup_keys'"
+        ).fetchone() is not None
+        if not has_keys:
+            return {
+                "groups": [],
+                "groups_total": 0,
+                "current_versions": 0,
+                "key_rows": 0,
+                "body_reads": 0,
+                "pairwise_comparisons": 0,
+                "status": "not_ready",
+                "ready": False,
+                "pending": 0,
+                "reason": "dedup_index_missing",
+            }
+        has_pending = self.store.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dedup_pending'"
+        ).fetchone() is not None
+        pending = 0
+        if has_pending:
+            pending = int(
+                self.store.db.execute("SELECT COUNT(*) FROM dedup_pending").fetchone()[0]
+            )
+        query = (
+            "SELECT k.key_kind, k.key_hash, k.namespace, v.version_id, "
+            "v.capability_id, v.content_hash, c.current_version_id "
+            "FROM dedup_keys k "
+            "JOIN capability_versions v ON v.version_id = k.version_id "
+            "JOIN capabilities c ON c.capability_id = v.capability_id "
+            "WHERE v.status = ? AND c.current_version_id = v.version_id "
+            "AND c.archived_at IS NULL AND c.quarantined_at IS NULL"
+        )
+        params: list[Any] = [STATUS_READY]
+        if namespace is not None:
+            query += " AND c.namespace = ?"
+            params.append(namespace)
+        rows = self.store.db.execute(query, params).fetchall()
+
+        by_key: dict[tuple[str, str, str], dict[str, dict[str, Any]]] = {}
+        for row in rows:
+            key = (row["key_kind"], row["namespace"], row["key_hash"])
+            by_key.setdefault(key, {})[row["version_id"]] = {
+                "capability_id": row["capability_id"],
+                "version_id": row["version_id"],
+                "content_hash": row["content_hash"],
+                "current_version_id": row["current_version_id"],
+            }
+
+        merged: dict[tuple[str, frozenset[str]], dict[str, Any]] = {}
+        for (kind, group_namespace, key_hash), versions_by_id in by_key.items():
+            if len(versions_by_id) < 2:
+                continue
+            member_ids = frozenset(versions_by_id)
+            entry = merged.setdefault(
+                (group_namespace, member_ids),
+                {
+                    "namespace": group_namespace,
+                    "members": versions_by_id,
+                    "reasons": set(),
+                    "key_facts": set(),
+                },
+            )
+            entry["reasons"].add(kind)
+            entry["key_facts"].add(f"{kind}:{key_hash}")
+
+        groups: list[dict[str, Any]] = []
+        for (group_namespace, member_ids), entry in merged.items():
+            member_versions = [
+                entry["members"][version_id] for version_id in sorted(member_ids)
+            ]
+            reasons = sorted(entry["reasons"])
+            key_facts = sorted(entry["key_facts"])
+            group_id = self._fact_digest(
+                {
+                    "namespace": group_namespace,
+                    "members": sorted(member_ids),
+                    "key_facts": key_facts,
+                }
+            )
+            groups.append(
+                {
+                    "group_id": group_id,
+                    "namespace": group_namespace,
+                    "reasons": reasons,
+                    "reason": "exact_duplicate_key",
+                    "members": member_versions,
+                    "capability_ids": [
+                        member["capability_id"] for member in member_versions
+                    ],
+                    "current_version_ids": [
+                        member["version_id"] for member in member_versions
+                    ],
+                }
+            )
+        groups.sort(key=lambda item: (item["namespace"], item["members"][0]["version_id"]))
+        return {
+            "groups": groups,
+            "groups_total": len(groups),
+            "current_versions": len(
+                {row["version_id"] for row in rows}
+            ),
+            "key_rows": len(rows),
+            "body_reads": 0,
+            "pairwise_comparisons": 0,
+            "status": "pending" if pending else "ready",
+            "ready": pending == 0,
+            "pending": pending,
+        }
+
+    def _pending_revision_items(self, namespace: str | None = None) -> list[dict[str, Any]]:
+        from .service_support import revision_base_version
+
+        query = (
+            "SELECT v.version_id, v.capability_id, v.version_number, v.content_hash, "
+            "c.namespace, c.current_version_id, cur.version_number AS current_number, "
+            "cur.content_hash AS current_content_hash "
+            "FROM capability_versions v "
+            "JOIN capabilities c ON c.capability_id = v.capability_id "
+            "JOIN capability_versions cur ON cur.version_id = c.current_version_id "
+            "WHERE v.status = 'candidate' AND cur.status = ? "
+            "AND c.archived_at IS NULL AND c.quarantined_at IS NULL"
+        )
+        params: list[Any] = [STATUS_READY]
+        if namespace is not None:
+            query += " AND c.namespace = ?"
+            params.append(namespace)
+        query += " ORDER BY c.namespace, v.capability_id, v.version_number"
+        items: list[dict[str, Any]] = []
+        for row in self.store.db.execute(query, params).fetchall():
+            base_version_id = revision_base_version(self.store, row["version_id"])
+            base = self.store.db.execute(
+                "SELECT version_number, content_hash, status FROM capability_versions "
+                "WHERE version_id = ?",
+                (base_version_id,),
+            ).fetchone() if base_version_id else None
+            if base_version_id is None:
+                base_state = "unknown"
+            elif base_version_id == row["current_version_id"]:
+                base_state = "waiting_validation"
+            else:
+                base_state = "base_changed"
+            item = {
+                "capability_id": row["capability_id"],
+                "namespace": row["namespace"],
+                "candidate_version_id": row["version_id"],
+                "candidate_version_number": int(row["version_number"]),
+                "candidate_content_hash": row["content_hash"],
+                "current_version_id": row["current_version_id"],
+                "current_version_number": int(row["current_number"]),
+                "current_content_hash": row["current_content_hash"],
+                "base_version_id": base_version_id,
+                "base_version_number": int(base["version_number"]) if base else None,
+                "base_content_hash": base["content_hash"] if base else None,
+                "base_status": base["status"] if base else None,
+                "base_state": base_state,
+            }
+            fact = self._fact_digest(
+                {
+                    "candidate": row["version_id"],
+                    "candidate_hash": row["content_hash"],
+                    "current": row["current_version_id"],
+                    "base": base_version_id,
+                    "base_state": base_state,
+                }
+            )
+            items.append(
+                {
+                    "category": CATEGORY_REVISION,
+                    "reason": base_state,
+                    "reasons": [base_state],
+                    "namespace": row["namespace"],
+                    "object": item,
+                    "suggested_action": ACTION_REVIEW_REVISION,
+                    "dedup_fact": fact,
+                }
+            )
+        return items
+
+    @staticmethod
+    def _parse_timestamp(value: Any) -> datetime | None:
+        if not isinstance(value, str) or not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed
+
+    def verification_expiry(
+        self, created_at: Any, valid_for_days: Any, at: Any = None
+    ) -> dict[str, Any]:
+        """One expiry rule shared by reports and decision closure."""
+        verified_at = self._parse_timestamp(created_at)
+        if (
+            verified_at is None
+            or isinstance(valid_for_days, bool)
+            or not isinstance(valid_for_days, (int, float))
+            or valid_for_days <= 0
+        ):
+            return {
+                "known": False,
+                "expired": False,
+                "age_days": None,
+                "valid_until": None,
+            }
+        now_value = self._parse_timestamp(at) if at is not None else self._parse_timestamp(now())
+        if now_value is None:
+            return {
+                "known": False,
+                "expired": False,
+                "age_days": None,
+                "valid_until": None,
+            }
+        age_days = max(0.0, (now_value - verified_at).total_seconds() / 86400)
+        valid_until = verified_at + timedelta(days=float(valid_for_days))
+        return {
+            "known": True,
+            "expired": age_days > valid_for_days,
+            "age_days": round(age_days, 2),
+            "valid_until": valid_until.isoformat(),
+        }
+
+    @staticmethod
+    def _verification_proof_valid(raw: Any) -> bool:
+        try:
+            proof = json.loads(raw or "{}")
+        except (TypeError, ValueError):
+            return False
+        cases = proof.get("case_ids") if isinstance(proof, dict) else None
+        return bool(
+            isinstance(proof, dict)
+            and all(
+                isinstance(proof.get(key), str) and proof.get(key)
+                for key in ("method", "input_ref", "artifact_ref")
+            )
+            and isinstance(cases, list)
+            and cases
+            and all(isinstance(case, str) and case for case in cases)
+        )
+
+    def verification_qualification(
+        self,
+        row: Any,
+        *,
+        capability_id: str,
+        version_id: str,
+        content_hash: str,
+    ) -> dict[str, Any]:
+        """Shared rule for report eligibility and expired-decision closure."""
+        if row["capability_id"] != capability_id:
+            return {"qualified": False, "reason": "VERIFICATION_SCOPE_MISMATCH"}
+        if row["version_id"] != version_id:
+            return {"qualified": False, "reason": "VERIFICATION_SCOPE_MISMATCH"}
+        if row["content_hash"] != content_hash:
+            return {"qualified": False, "reason": "VERIFICATION_CONTENT_HASH_MISMATCH"}
+        if row["verification_outcome"] != "passed":
+            return {"qualified": False, "reason": "VERIFICATION_NOT_PASSED"}
+        if row["validity"] != "valid":
+            return {"qualified": False, "reason": "VERIFICATION_NOT_VALID"}
+        if row["source_type"] not in INDEPENDENT_SOURCE_TYPES:
+            return {"qualified": False, "reason": "VERIFICATION_NOT_INDEPENDENT"}
+        if not self._verification_proof_valid(row["verification_json"]):
+            return {"qualified": False, "reason": "VERIFICATION_INVALID"}
+        return {"qualified": True, "reason": None}
+
+    def latest_qualified_verification(
+        self,
+        *,
+        capability_id: str,
+        version_id: str,
+        content_hash: str,
+        after_rowid: int = 0,
+    ) -> dict[str, Any] | None:
+        rows = self.store.db.execute(
+            "SELECT e.event_id, e.capability_id, e.version_id, e.created_at, "
+            "e.content_hash, e.source_type, e.verification_outcome, "
+            "e.verification_json, "
+            "(SELECT a.validity FROM evidence_validity_assessments a "
+            " WHERE a.evidence_id = e.event_id ORDER BY a.rowid DESC LIMIT 1) AS validity "
+            "FROM evidence_events e "
+            "WHERE e.event_type = ? AND e.rowid > ? AND e.capability_id = ? "
+            "AND e.version_id = ? AND e.content_hash = ? "
+            "ORDER BY e.rowid DESC",
+            (
+                EVENT_VERSION_VERIFICATION,
+                after_rowid,
+                capability_id,
+                version_id,
+                content_hash,
+            ),
+        ).fetchall()
+        for row in rows:
+            if self.verification_qualification(
+                row,
+                capability_id=capability_id,
+                version_id=version_id,
+                content_hash=content_hash,
+            )["qualified"]:
+                return dict(row)
+        return None
+
+    def verification_state(
+        self,
+        *,
+        capability_id: str,
+        version_id: str,
+        content_hash: str,
+        valid_for_days: Any,
+        after_rowid: int = 0,
+    ) -> dict[str, Any]:
+        """Report and decision creation share this expired/valid/unknown verdict."""
+        row = self.latest_qualified_verification(
+            capability_id=capability_id,
+            version_id=version_id,
+            content_hash=content_hash,
+            after_rowid=after_rowid,
+        )
+        if row is None:
+            return {
+                "status": "unknown",
+                "event": None,
+                "expiry": None,
+                "reason": "NO_QUALIFIED_VERIFICATION",
+            }
+        expiry = self.verification_expiry(row["created_at"], valid_for_days)
+        if not expiry["known"]:
+            return {
+                "status": "unknown",
+                "event": row,
+                "expiry": expiry,
+                "reason": "VERIFICATION_TIMESTAMP_MISSING",
+            }
+        return {
+            "status": "expired" if expiry["expired"] else "valid",
+            "event": row,
+            "expiry": expiry,
+            "reason": None,
+        }
+
+    def _latest_valid_verifications(self, namespace: str | None = None) -> dict[str, dict[str, Any]]:
+        query = (
+            "SELECT e.event_id, e.capability_id, e.version_id, e.created_at, "
+            "e.content_hash, e.source_type, e.verification_outcome, "
+            "e.verification_json, v.content_hash AS version_content_hash, "
+            "(SELECT a.validity FROM evidence_validity_assessments a "
+            " WHERE a.evidence_id = e.event_id ORDER BY a.rowid DESC LIMIT 1) AS validity "
+            "FROM evidence_events e "
+            "JOIN capability_versions v ON v.version_id = e.version_id "
+            "JOIN capabilities c ON c.capability_id = v.capability_id "
+            "WHERE e.event_type = ? AND v.status = ? "
+            "AND c.current_version_id = v.version_id "
+            "AND c.archived_at IS NULL AND c.quarantined_at IS NULL "
+            "AND e.content_hash = v.content_hash"
+        )
+        params: list[Any] = [EVENT_VERSION_VERIFICATION, STATUS_READY]
+        if namespace is not None:
+            query += " AND c.namespace = ?"
+            params.append(namespace)
+        query += " ORDER BY e.rowid DESC"
+        latest: dict[str, dict[str, Any]] = {}
+        for row in self.store.db.execute(query, params).fetchall():
+            if row["version_id"] in latest:
+                continue
+            qualification = self.verification_qualification(
+                row,
+                capability_id=row["capability_id"],
+                version_id=row["version_id"],
+                content_hash=row["version_content_hash"],
+            )
+            if not qualification["qualified"]:
+                continue
+            latest[row["version_id"]] = dict(row)
+        return latest
+
+    @staticmethod
+    def _dependency_inventory(manifest_json: Any) -> tuple[list[str], bool]:
+        try:
+            manifest = json.loads(manifest_json)
+        except (TypeError, ValueError):
+            return [], False
+        if not isinstance(manifest, dict):
+            return [], False
+        applicability = manifest.get("applicability")
+        if not isinstance(applicability, dict):
+            return [], False
+        required = applicability.get("required_tools")
+        if not isinstance(required, list):
+            return [], False
+        names = [str(item).strip().casefold() for item in required if str(item).strip()]
+        return names, True
+
+    def _evidence_and_dependency_items(
+        self,
+        *,
+        namespace: str | None,
+        valid_for_days: float | None,
+        tool_changes: dict[str, dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        stale_by_version: dict[str, dict[str, Any]] = {}
+        for group in self.stale_evidence_groups():
+            version_id = group["version_id"]
+            capability = self.store.db.execute(
+                "SELECT c.namespace FROM capability_versions v JOIN capabilities c "
+                "ON c.capability_id = v.capability_id WHERE v.version_id = ?",
+                (version_id,),
+            ).fetchone()
+            group_namespace = capability["namespace"] if capability else "global"
+            if namespace is not None and group_namespace != namespace:
+                continue
+            stale_by_version[version_id] = group
+            fact = self._fact_digest({"stale": sorted(group["evidence_ids"])})
+            items.append(
+                {
+                    "category": CATEGORY_EVIDENCE,
+                    "reason": "stale_evidence",
+                    "reasons": ["stale_evidence"],
+                    "namespace": group_namespace,
+                    "object": {
+                        "capability_id": group["capability_id"],
+                        "version_id": version_id,
+                        "namespace": group_namespace,
+                        "evidence_ids": group["evidence_ids"],
+                        "count": group["count"],
+                        "verification_state": "stale",
+                    },
+                    "suggested_action": ACTION_REVALIDATE_EVIDENCE,
+                    "dedup_fact": fact,
+                }
+            )
+
+        current_versions = self._maintenance_current_versions(namespace)
+        latest_valid = self._latest_valid_verifications(namespace) if (
+            valid_for_days is not None or tool_changes
+        ) else {}
+        unknown_verification = 0
+        expired = 0
+        if valid_for_days is not None:
+            for version in current_versions:
+                version_id = version["version_id"]
+                if version_id in stale_by_version:
+                    continue
+                verification = latest_valid.get(version_id)
+                if verification is None:
+                    unknown_verification += 1
+                    continue
+                expiry = self.verification_expiry(
+                    verification["created_at"], valid_for_days
+                )
+                if not expiry["known"]:
+                    unknown_verification += 1
+                    continue
+                if not expiry["expired"]:
+                    continue
+                expired += 1
+                fact = self._fact_digest(
+                    {
+                        "expired_verification": verification["event_id"],
+                        "valid_for_days": valid_for_days,
+                        "version": version_id,
+                    }
+                )
+                items.append(
+                    {
+                        "category": CATEGORY_EVIDENCE,
+                        "reason": "verification_expired",
+                        "reasons": ["verification_expired"],
+                        "namespace": version["namespace"],
+                        "object": {
+                            "capability_id": version["capability_id"],
+                            "version_id": version_id,
+                            "namespace": version["namespace"],
+                            "content_hash": version["content_hash"],
+                            "evidence_ids": [verification["event_id"]],
+                            "latest_verification_event_id": verification["event_id"],
+                            "verified_at": verification["created_at"],
+                            "verification_age_days": expiry["age_days"],
+                            "valid_for_days": valid_for_days,
+                            "valid_until": expiry["valid_until"],
+                            "verification_state": "expired",
+                        },
+                        "suggested_action": ACTION_REVALIDATE_EVIDENCE,
+                        "dedup_fact": fact,
+                    }
+                )
+
+        dependency_hits = 0
+        unknown_inventory = 0
+        if tool_changes:
+            for version in current_versions:
+                tools, complete = self._dependency_inventory(version["manifest_json"])
+                if not complete:
+                    unknown_inventory += 1
+                    continue
+                for tool_name, change in tool_changes.items():
+                    if tool_name not in tools:
+                        continue
+                    dependency_hits += 1
+                    fact = self._fact_digest(
+                        {
+                            "dependency": tool_name,
+                            "changed": change,
+                            "capability": version["capability_id"],
+                            "version": version["version_id"],
+                        }
+                    )
+                    items.append(
+                        {
+                            "category": CATEGORY_EVIDENCE,
+                            "reason": "dependency_changed",
+                            "reasons": ["dependency_changed"],
+                            "namespace": version["namespace"],
+                            "object": {
+                                "capability_id": version["capability_id"],
+                                "version_id": version["version_id"],
+                                "namespace": version["namespace"],
+                                "tool": tool_name,
+                                "tool_change": change,
+                                "trigger": "declared_required_tool_change",
+                                "declared_by_manifest": True,
+                            },
+                            "suggested_action": ACTION_REVIEW_DEPENDENCY,
+                            "dedup_fact": fact,
+                        }
+                    )
+
+        health = {
+            "validation_days": valid_for_days,
+            "versions_checked": len(current_versions),
+            "known_valid_verifications": len(latest_valid),
+            "unknown_verifications": unknown_verification,
+            "expired_verifications": expired,
+            "dependency_changes": dependency_hits,
+            "unknown_tool_inventory": unknown_inventory,
+        }
+        return items, health
+
+    @staticmethod
+    def _category_matches(item: dict[str, Any], category: str | None) -> bool:
+        if category is None:
+            return True
+        normalized = MAINTENANCE_CATEGORY_ALIASES.get(category, category)
+        if item["category"] != normalized:
+            return False
+        if category in ("stale_evidence", "证据过期"):
+            return any(reason in ("stale_evidence", "verification_expired")
+                       for reason in item["reasons"])
+        if category in ("dependency_change", "依赖变化"):
+            return "dependency_changed" in item["reasons"]
+        return True
+
+    def maintenance_report(
+        self,
+        failure_threshold: int = 2,
+        *,
+        namespace: str | None = None,
+        category: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        valid_for_days: float | None = None,
+        tool_changes: dict[str, dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         validity = self.validity_counts()
         groups: dict[tuple[str, str], dict[str, Any]] = {}
         rows = self.store.db.execute(
@@ -638,16 +1268,26 @@ class Evidence:
             "AND (e.content_hash IS NULL OR e.content_hash = v.content_hash)",
             (EVENT_TASK_OUTCOME,),
         ).fetchall()
+        namespaces = {
+            row["capability_id"]: row["namespace"]
+            for row in self.store.db.execute(
+                "SELECT capability_id, namespace FROM capabilities"
+            ).fetchall()
+        }
         for row in rows:
             if row["validity"] in ("stale", "superseded"):
                 continue
             key = (row["capability_id"], row["version_id"])
-            group = groups.setdefault(key, {"invocations": {}, "sources": set()})
+            group = groups.setdefault(
+                key,
+                {"invocations": {}, "sources": set(), "evidence_ids": set()},
+            )
             task_id = row["invocation_task_id"] or row["task_id"]
             tasks = group["invocations"].setdefault(row["invocation_id"], set())
             if task_id:
                 tasks.add(task_id)
             group["sources"].add(row["source_type"])
+            group["evidence_ids"].add(row["event_id"])
         for group in groups.values():
             # Conflicting historical task annotations cannot split one invocation
             # into multiple failures. Only an unambiguous task label joins calls.
@@ -658,17 +1298,91 @@ class Evidence:
         repeated: list[dict[str, Any]] = [
             {
                 "capability_id": key[0], "version_id": key[1],
+                "namespace": namespaces.get(key[0], "global"),
                 "failures": len(group["episodes"]),
+                "episodes": sorted(f"{kind}:{value}" for kind, value in group["episodes"]),
                 "source_types": sorted(group["sources"]),
+                "evidence_ids": sorted(group["evidence_ids"]),
                 "attribution": "unknown",
                 "suggested_category": "task_failure_unattributed",
             }
             for key, group in groups.items() if len(group["episodes"]) >= failure_threshold
         ]
         repeated.sort(key=lambda item: (-item["failures"], item["capability_id"], item["version_id"]))
+        if namespace is not None:
+            repeated = [item for item in repeated if item["namespace"] == namespace]
 
+        duplicate_scan = self.exact_duplicate_groups(namespace)
+        revision_items = self._pending_revision_items(namespace)
+        evidence_items, evidence_health = self._evidence_and_dependency_items(
+            namespace=namespace,
+            valid_for_days=valid_for_days,
+            tool_changes=tool_changes or {},
+        )
+
+        pending_items: list[dict[str, Any]] = []
+        for group in duplicate_scan["groups"]:
+            pending_items.append(
+                {
+                    "category": CATEGORY_DUPLICATE,
+                    "reason": "exact_duplicate_key",
+                    "reasons": group["reasons"],
+                    "namespace": group["namespace"],
+                    "object": group,
+                    "suggested_action": ACTION_REVIEW_DUPLICATE,
+                    "dedup_fact": group["group_id"],
+                }
+            )
+        pending_items.extend(evidence_items)
+        pending_items.extend(revision_items)
+        for item in repeated:
+            fact = self._fact_digest(
+                {
+                    "failure": item["capability_id"],
+                    "version": item["version_id"],
+                    "episodes": sorted(item["episodes"]),
+                }
+            )
+            pending_items.append(
+                {
+                    "category": CATEGORY_FAILURE,
+                    "reason": "task_failure_unattributed",
+                    "reasons": ["task_failure_unattributed"],
+                    "namespace": item["namespace"],
+                    "object": item,
+                    "suggested_action": "diagnose_failure",
+                    "dedup_fact": fact,
+                }
+            )
+        pending_items.sort(
+            key=lambda item: (
+                item["namespace"],
+                item["category"],
+                item["dedup_fact"],
+            )
+        )
+        filtered = [
+            item for item in pending_items if self._category_matches(item, category)
+        ]
+        total = len(filtered)
+        if offset < 0 or limit < 1:
+            raise ValueError("offset must be non-negative and limit must be positive")
+        page = filtered[offset:offset + limit]
+
+        explicit_scope = (
+            namespace is not None
+            or category is not None
+            or offset != 0
+            or limit != 50
+        )
+        suggestion_items = page if explicit_scope else filtered
         suggestions: list[dict[str, Any]] = []
-        if validity["unassessed"] > 0:
+        if (
+            validity["unassessed"] > 0
+            and not explicit_scope
+            and namespace is None
+            and category is None
+        ):
             suggestions.append(
                 {
                     "action": "assess_evidence",
@@ -676,32 +1390,90 @@ class Evidence:
                     "count": validity["unassessed"],
                 }
             )
-        if validity["stale"] > 0:
-            for group in self.stale_evidence_groups():
+        for item in suggestion_items:
+            if item["category"] == CATEGORY_DUPLICATE:
+                group = item["object"]
                 suggestions.append(
                     {
-                        "action": ACTION_REVALIDATE_EVIDENCE,
-                        "reason": "stale_evidence",
-                        "capability_id": group["capability_id"],
-                        "version_id": group["version_id"],
-                        "evidence_ids": group["evidence_ids"],
-                        "count": group["count"],
+                        "action": ACTION_REVIEW_DUPLICATE,
+                        "reason": item["reason"],
+                        "capability_id": group["members"][0]["capability_id"],
+                        "version_id": None,
+                        "group_id": group["group_id"],
+                        "members": group["members"],
+                        "namespace": group["namespace"],
+                        "dedup_fact": item["dedup_fact"],
                     }
                 )
-        for item in repeated:
-            suggestions.append(
-                {
-                    "action": "diagnose_failure",
-                    "reason": "repeated_failures",
-                    "capability_id": item["capability_id"],
-                    "version_id": item["version_id"],
-                    "failures": item["failures"],
-                    "suggested_category": item["suggested_category"],
+            elif item["category"] == CATEGORY_REVISION:
+                suggestions.append(
+                    {
+                        "action": ACTION_REVIEW_REVISION,
+                        "reason": item["reason"],
+                        "capability_id": item["object"]["capability_id"],
+                        "version_id": item["object"]["candidate_version_id"],
+                        "current_version_id": item["object"]["current_version_id"],
+                        "base_version_id": item["object"]["base_version_id"],
+                        "base_state": item["object"]["base_state"],
+                        "dedup_fact": item["dedup_fact"],
+                    }
+                )
+            elif item["category"] == CATEGORY_EVIDENCE and item["reason"] in (
+                "verification_expired", "stale_evidence",
+            ):
+                suggestion = {
+                    "action": ACTION_REVALIDATE_EVIDENCE,
+                    "reason": item["reason"],
+                    "capability_id": item["object"]["capability_id"],
+                    "version_id": item["object"]["version_id"],
+                    "evidence_ids": item["object"]["evidence_ids"],
+                    "count": len(item["object"]["evidence_ids"]),
+                    "dedup_fact": item["dedup_fact"],
                 }
-            )
+                if item["reason"] == "verification_expired":
+                    suggestion.update(
+                        {
+                            "content_hash": item["object"]["content_hash"],
+                            "valid_for_days": item["object"]["valid_for_days"],
+                            "namespace": item["object"]["namespace"],
+                        }
+                    )
+                suggestions.append(suggestion)
+            elif item["category"] == CATEGORY_EVIDENCE and item["reason"] == "dependency_changed":
+                suggestions.append(
+                    {
+                        "action": ACTION_REVIEW_DEPENDENCY,
+                        "reason": item["reason"],
+                        "capability_id": item["object"]["capability_id"],
+                        "version_id": item["object"]["version_id"],
+                        "tool": item["object"]["tool"],
+                        "tool_change": item["object"]["tool_change"],
+                        "dedup_fact": item["dedup_fact"],
+                    }
+                )
+            elif item["category"] == CATEGORY_FAILURE:
+                repeated_item = item["object"]
+                suggestions.append(
+                    {
+                        "action": "diagnose_failure",
+                        "reason": "repeated_failures",
+                        "capability_id": repeated_item["capability_id"],
+                        "version_id": repeated_item["version_id"],
+                        "failures": repeated_item["failures"],
+                        "suggested_category": repeated_item["suggested_category"],
+                        "evidence_ids": repeated_item["evidence_ids"],
+                        "episodes": repeated_item["episodes"],
+                        "dedup_fact": item["dedup_fact"],
+                    }
+                )
 
         counts = self.diagnosis_counts()
-        if counts["open"] > 0:
+        if (
+            counts["open"] > 0
+            and not explicit_scope
+            and namespace is None
+            and category is None
+        ):
             suggestions.append(
                 {
                     "action": "review_diagnosis",
@@ -710,12 +1482,51 @@ class Evidence:
                 }
             )
 
+        summary = {
+            "duplicate_groups": sum(
+                1 for item in filtered if item["category"] == CATEGORY_DUPLICATE
+            ),
+            "evidence_or_dependency": sum(
+                1 for item in filtered if item["category"] == CATEGORY_EVIDENCE
+            ),
+            "pending_revisions": sum(
+                1 for item in filtered if item["category"] == CATEGORY_REVISION
+            ),
+            "repeated_failures": sum(
+                1 for item in filtered if item["category"] == CATEGORY_FAILURE
+            ),
+            "total": total,
+        }
+        group_total = len(duplicate_scan["groups"])
+        duplicate_scan = dict(duplicate_scan)
+        duplicate_scan["groups_total"] = group_total
+        duplicate_scan["groups"] = [
+            item["object"] for item in page if item["category"] == CATEGORY_DUPLICATE
+        ]
+        repeated_result = repeated
+        if explicit_scope:
+            repeated_result = [
+                item["object"] for item in page if item["category"] == CATEGORY_FAILURE
+            ]
         return {
             "validity": validity,
-            "repeated_failures": repeated,
+            "repeated_failures": repeated_result,
             "open_diagnoses": counts["open"],
             "suggestions": suggestions,
+            "summary": summary,
+            "pending_items": page,
+            "pagination": {
+                "limit": limit,
+                "offset": offset,
+                "total": total,
+                "returned": len(page),
+                "has_more": offset + len(page) < total,
+            },
+            "filters": {"namespace": namespace, "category": category},
+            "duplicate_scan": duplicate_scan,
+            "evidence_health": evidence_health,
         }
+
 
     # -- failure diagnosis and repair candidates (P1) --------------------
     def create_diagnosis(
@@ -867,7 +1678,7 @@ class Evidence:
         capability_id: str | None = None,
         version_id: str | None = None,
         payload: dict[str, Any] | None = None,
-    ) -> tuple[dict[str, Any], bool]:
+    ) -> tuple[dict[str, Any] | None, bool]:
         # Keep recovery generation, dedup lookup and the creation watermark
         # under one write lock. UNIQUE still applies across every decision status.
         with self.store.transaction(immediate=True) as db:
@@ -875,6 +1686,37 @@ class Evidence:
             existing = self.get_decision_by_dedup(dedup_key)
             if action == ACTION_REVALIDATE_EVIDENCE:
                 stored_payload = dict(payload or {})
+                if reason == "verification_expired":
+                    # The report is a read snapshot. Re-read under the writer lock so a
+                    # verification committed by another connection between scan and write
+                    # cannot leave a stale expired proposal behind.
+                    expired_scope = stored_payload
+                    scope_capability = capability_id or expired_scope.get("capability_id")
+                    scope_version = version_id or expired_scope.get("version_id")
+                    scope_hash = str(expired_scope.get("content_hash") or "")
+                    current = db.execute(
+                        "SELECT v.content_hash, c.current_version_id, c.archived_at, "
+                        "c.quarantined_at FROM capability_versions v "
+                        "JOIN capabilities c ON c.capability_id = v.capability_id "
+                        "WHERE v.capability_id = ? AND v.version_id = ? AND v.status = ?",
+                        (scope_capability, scope_version, STATUS_READY),
+                    ).fetchone()
+                    if (
+                        current is None
+                        or current["current_version_id"] != scope_version
+                        or current["archived_at"] is not None
+                        or current["quarantined_at"] is not None
+                        or current["content_hash"] != scope_hash
+                    ):
+                        return None, False
+                    state = self.verification_state(
+                        capability_id=str(scope_capability or ""),
+                        version_id=str(scope_version or ""),
+                        content_hash=scope_hash,
+                        valid_for_days=expired_scope.get("valid_for_days"),
+                    )
+                    if state["status"] != "expired":
+                        return None, False
                 evidence_ids = stored_payload.get("evidence_ids") or []
                 generation = self._revalidation_generation(evidence_ids)
                 if existing is not None:
@@ -885,6 +1727,12 @@ class Evidence:
                     existing = self.get_decision_by_dedup(dedup_key)
                 stored_payload[REVALIDATION_GENERATION_KEY] = generation
                 stored_payload[ASSESSMENT_WATERMARK_KEY] = self._assessment_watermark(db)
+                if reason == "verification_expired":
+                    stored_payload[VERIFICATION_WATERMARK_KEY] = int(
+                        db.execute(
+                            "SELECT COALESCE(MAX(rowid), 0) FROM evidence_events"
+                        ).fetchone()[0]
+                    )
             if existing is not None:
                 return existing, False
             decision_id = new_id("dec")

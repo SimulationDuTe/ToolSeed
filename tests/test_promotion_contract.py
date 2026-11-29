@@ -314,7 +314,7 @@ class PromotionContractTest(CoreTest):
             db.close()
         upgraded = ToolSeed(str(legacy))
         try:
-            self.assertEqual(upgraded.store.schema_version, 7)
+            self.assertEqual(upgraded.store.schema_version, 8)
             columns = {
                 row["name"]
                 for row in upgraded.store.db.execute("PRAGMA table_info(evidence_events)")

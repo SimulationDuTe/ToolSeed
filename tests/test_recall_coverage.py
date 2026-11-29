@@ -39,7 +39,8 @@ class RecallCoverageTest(CoreTest):
             when_to_use="Widget needs recalibration", method="Inspect widget state, reset calibration and compare readings.",
             aliases=["量子旋钮偏移复位"], triggers=["旋钮读数漂移"], pitfalls=[], tool_recipes=[], checks=[], tags=[]))
         self.assertEqual(self.recall("量子旋钮偏移复位")[0]["capability_id"], saved["capability_id"])
-        delivered = self.core.toolbox_run(saved["capability_id"])
+        delivered = self.core.toolbox_run(saved["capability_id"], options={"view": "structured"})
+        self.assertEqual(delivered["view"], "structured")
         self.assertEqual(delivered["result"]["experience"]["aliases"], ["量子旋钮偏移复位"])
         self.assertEqual(self.recall("螺丝")[0:1], [])
 

@@ -37,7 +37,7 @@ class ManagementTest(CoreTest):
         with mock.patch("toolseed.core.api.ToolSeed", side_effect=AssertionError("Core write path")):
             status = self.read("status")
             self.assertEqual(status["counts"]["capabilities"], 1)
-            self.assertEqual(status["database"]["schema"], 6)
+            self.assertEqual(status["database"]["schema"], 8)
             self.assertEqual(status["service_status"], "unknown")
             self.assertIsNone(status["adoption"])
             self.assertEqual(self.read("capabilities", "list", "--query", saved["capability_id"])["total"], 1)

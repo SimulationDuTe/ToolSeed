@@ -176,6 +176,30 @@ MIGRATION_7 = """
 ALTER TABLE capability_versions ADD COLUMN knowledge_json TEXT;
 """
 
+MIGRATION_8 = """
+CREATE TABLE IF NOT EXISTS search_terms (
+  kind TEXT NOT NULL,
+  term TEXT NOT NULL,
+  version_id TEXT NOT NULL,
+  PRIMARY KEY (kind, term, version_id)
+);
+CREATE INDEX IF NOT EXISTS idx_search_terms_lookup ON search_terms(term, kind);
+CREATE INDEX IF NOT EXISTS idx_search_terms_version ON search_terms(version_id);
+CREATE TABLE IF NOT EXISTS search_pending (
+  version_id TEXT PRIMARY KEY
+);
+"""
+
+# A trigger body contains semicolons, so it is never passed through the script
+# splitter used for the numbered migrations; SQLite receives it whole.
+PENDING_TRIGGER = """
+CREATE TRIGGER IF NOT EXISTS trg_versions_pending
+AFTER INSERT ON capability_versions
+BEGIN
+  INSERT OR IGNORE INTO search_pending (version_id) VALUES (NEW.version_id);
+END
+"""
+
 MIGRATIONS: dict[int, str] = {
     1: SCHEMA,
     2: MIGRATION_2,
@@ -184,6 +208,7 @@ MIGRATIONS: dict[int, str] = {
     5: MIGRATION_5,
     6: MIGRATION_6,
     7: MIGRATION_7,
+    8: MIGRATION_8,
 }
 
 
@@ -271,7 +296,7 @@ class Store:
                 os.write(fd, str(os.getpid()).encode("ascii"))
                 os.close(fd)
                 break
-            except FileExistsError:
+            except (FileExistsError, PermissionError):
                 try:
                     if time.time() - lock_path.stat().st_mtime > 60:
                         lock_path.unlink()
@@ -292,6 +317,8 @@ class Store:
         with self._migration_lock():
             current = int(self.db.execute("PRAGMA user_version").fetchone()[0])
             if current >= max(MIGRATIONS):
+                self._ensure_dedup_index()
+                self._reconcile_pending()
                 return
             self.db.execute("BEGIN IMMEDIATE")
             try:
@@ -302,11 +329,65 @@ class Store:
                         self._preflight_v3()
                     for statement in _statements(MIGRATIONS[version]):
                         self.db.execute(statement)
+                    if version == 8:
+                        self.db.execute(PENDING_TRIGGER)
+                        from .index import backfill, ensure_knowledge_column
+
+                        ensure_knowledge_column(self.db)
+                        backfill(self.db)
                     self.db.execute(f"PRAGMA user_version = {version}")
                 self.db.commit()
             except BaseException:
                 self.db.rollback()
                 raise
+        self._ensure_dedup_index()
+        self._reconcile_pending()
+
+    def _ensure_dedup_index(self) -> None:
+        """Create and backfill the exact-key index in one retryable transaction."""
+        from .dedup_index import backfill, ensure_schema, reconcile_pending
+
+        with self.transaction(immediate=True) as db:
+            existing = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dedup_keys'"
+            ).fetchone() is not None
+            ensure_schema(db)
+            columns = {
+                row[1] for row in db.execute(
+                    "PRAGMA table_info(capability_versions)"
+                ).fetchall()
+            }
+            if not {"namespace", "manifest_json", "content", "knowledge_json"} <= columns:
+                # A deliberately minimal legacy fixture may be stamped at v8
+                # without the columns a real v8 has. It cannot be dedup-keyed
+                # soundly; leave the supplementary index empty rather than
+                # turning an otherwise readable migration into a hard failure.
+                return
+            if not existing:
+                # First writable open of an old v8 library: build the whole
+                # index. Once it exists, a reopen must only drain pending rows;
+                # otherwise one old-process insertion would force a 5,000-row
+                # rebuild.
+                backfill(db)
+            reconcile_pending(db)
+
+    def _reconcile_pending(self) -> None:
+        """Index versions an older process wrote without touching the index.
+
+        The queue is read only after this process owns an immediate write lock,
+        so a row committed later cannot be cleared without being indexed.
+        """
+        from .index import reconcile_pending
+
+        table = self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'search_pending'"
+        ).fetchone()
+        if table is None:
+            return
+        with self.transaction(immediate=True) as db:
+            if db.execute("SELECT 1 FROM search_pending LIMIT 1").fetchone() is None:
+                return
+            reconcile_pending(db)
 
     def _preflight_v3(self) -> None:
         rows = self.db.execute(
@@ -353,6 +434,25 @@ class Store:
                     # unrelated operation accidentally commit these failed writes.
                     self.db.rollback()
                     raise
+
+    @contextlib.contextmanager
+    def read_snapshot(self) -> Iterator[sqlite3.Connection]:
+        """One read snapshot for a whole search, reusing an open scope.
+
+        Only a transaction SQLite has really started is reused: a read-only
+        Store's connect-time ``BEGIN`` or a caller's transaction that already
+        holds writes. A merely entered ``transaction()`` scope is deferred and
+        has no snapshot yet, so the search opens and closes its own, keeping
+        candidate lookup, pending lookup and version loading on one state.
+        """
+        if self.db.in_transaction:
+            yield self.db
+            return
+        self.db.execute("BEGIN")
+        try:
+            yield self.db
+        finally:
+            self.db.rollback()
 
     def close(self) -> None:
         self.db.close()

@@ -62,8 +62,10 @@ class ToolSeed:
     def complete_revision_validation(self, receipt: Any) -> dict[str, Any]:
         return self.revisions.complete(receipt)
 
-    def toolbox_search(self, query: Any, context: Any = None) -> dict[str, Any]:
-        return self.delivery.toolbox_search(query, context)
+    def toolbox_search(self, query: Any, context: Any = None, *,
+                       host_catalog_kinds: list[str] | None = None) -> dict[str, Any]:
+        return self.delivery.toolbox_search(
+            query, context, host_catalog_kinds=host_catalog_kinds)
 
     def toolbox_save(self, candidate: Any, intent: Any = "", context: Any = None) -> dict[str, Any]:
         result = self.candidates.save(candidate, intent, context)
@@ -153,14 +155,46 @@ class ToolSeed:
     ) -> dict[str, Any]:
         return self.verification.expire_version_observations(version_id, reason_code)
 
-    def maintenance_report(self) -> dict[str, Any]:
-        return self.maintenance.maintenance_report()
+    def maintenance_report(
+        self,
+        *,
+        namespace: Any = None,
+        category: Any = None,
+        limit: Any = 50,
+        offset: Any = 0,
+        valid_for_days: Any = None,
+        tool_changes: Any = None,
+    ) -> dict[str, Any]:
+        return self.maintenance.maintenance_report(
+            namespace=namespace,
+            category=category,
+            limit=limit,
+            offset=offset,
+            valid_for_days=valid_for_days,
+            tool_changes=tool_changes,
+        )
 
     def version_report(self, version_id: Any) -> dict[str, Any]:
         return self.maintenance.version_report(version_id)
 
-    def run_maintenance(self) -> dict[str, Any]:
-        return self.maintenance.run_maintenance()
+    def run_maintenance(
+        self,
+        *,
+        namespace: Any = None,
+        category: Any = None,
+        limit: Any = 50,
+        offset: Any = 0,
+        valid_for_days: Any = None,
+        tool_changes: Any = None,
+    ) -> dict[str, Any]:
+        return self.maintenance.run_maintenance(
+            namespace=namespace,
+            category=category,
+            limit=limit,
+            offset=offset,
+            valid_for_days=valid_for_days,
+            tool_changes=tool_changes,
+        )
 
     def list_evolution_decisions(
         self, *, status: Any = None, capability_id: Any = None

@@ -24,6 +24,86 @@ def _payload(raw: str | None) -> dict[str, Any]:
     return data
 
 
+def _read_only_maintenance(data_dir: str | None, payload: dict[str, Any]) -> int:
+    """Inspect a maintenance report without creating, migrating or mutating a library."""
+    import sqlite3
+    from pathlib import Path
+
+    from .core.candidates import CandidateService
+    from .core.evidence import Evidence
+    from .core.maintenance_service import MaintenanceService
+    from .core.registry import Registry
+    from .core.storage import Store, default_data_dir
+
+    root = Path(data_dir).expanduser() if data_dir else Path(default_data_dir()).expanduser()
+    database = root / "toolseed.sqlite3"
+    if not database.is_file():
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "LIBRARY_NOT_FOUND",
+                        "message": "the ToolSeed library does not exist; maintenance is read-only",
+                    },
+                    "library": {"status": "missing"},
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 2
+
+    store = None
+    try:
+        store = Store(root, read_only=True)
+        service = MaintenanceService(
+            store,
+            Registry(store),
+            Evidence(store),
+            CandidateService(store, Registry(store), Evidence(store)),
+        )
+        result = service.maintenance_report(
+            namespace=payload.get("namespace"),
+            category=payload.get("category"),
+            limit=payload.get("limit", 50),
+            offset=payload.get("offset", 0),
+            valid_for_days=payload.get("valid_for_days"),
+            tool_changes=payload.get("tool_changes"),
+        )
+    except ValueError as exc:
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "LIBRARY_SCHEMA_OUTDATED",
+                        "message": str(exc),
+                    },
+                    "library": {"status": "not_ready"},
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 2
+    except (OSError, sqlite3.Error) as exc:
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": {"code": "LIBRARY_NOT_READABLE", "message": str(exc)},
+                    "library": {"status": "unreadable"},
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 2
+    finally:
+        if store is not None:
+            store.close()
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result.get("ok") else 2
+
+
 def main(argv: list[str] | None = None) -> int:
     from .install_cli import COMMANDS as HOST_COMMANDS
     from .install_cli import main as host_main
@@ -150,6 +230,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False))
         return 0
 
+    if namespace.operation == "maintenance":
+        return _read_only_maintenance(namespace.data_dir, payload)
+
     try:
         app = ToolSeed(namespace.data_dir)
     except MigrationConflict as exc:
@@ -221,9 +304,23 @@ def main(argv: list[str] | None = None) -> int:
         elif namespace.operation == "version-report":
             result = app.version_report(payload.get("version_id"))
         elif namespace.operation == "maintenance":
-            result = app.maintenance_report()
+            result = app.maintenance_report(
+                namespace=payload.get("namespace"),
+                category=payload.get("category"),
+                limit=payload.get("limit", 50),
+                offset=payload.get("offset", 0),
+                valid_for_days=payload.get("valid_for_days"),
+                tool_changes=payload.get("tool_changes"),
+            )
         elif namespace.operation == "maintenance-run":
-            result = app.run_maintenance()
+            result = app.run_maintenance(
+                namespace=payload.get("namespace"),
+                category=payload.get("category"),
+                limit=payload.get("limit", 50),
+                offset=payload.get("offset", 0),
+                valid_for_days=payload.get("valid_for_days"),
+                tool_changes=payload.get("tool_changes"),
+            )
         elif namespace.operation == "list-decisions":
             result = app.list_evolution_decisions(
                 status=payload.get("status"),

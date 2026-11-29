@@ -16,6 +16,19 @@
 
 能力是否适用、是否采用、是否值得沉淀，由宿主模型判断。读取完整方法用 `toolbox_run`；提炼或追加反馈用第五个公共工具 `toolbox_learn`。脚本可有可无。交付、活动计数、模型自述都不能代替独立验证。
 
+## 宿主目录（Skill 与工具摘要）
+
+同一次召回可以同时返回能力库 procedure、宿主 Skill 摘要和工具摘要。Skill 摘要由显式刷新导出，不在 Hook 热路径启动 app-server：
+
+```powershell
+node integrations/codex/src/catalog.mjs --codex-home "$env:USERPROFILE\.codex" `
+  --out "$env:USERPROFILE\.codex\toolseed-catalog.json" --json
+```
+
+导出走已有 app-server `skills/list`，只保留 `enabled` 且 `scope=user` 的 Skill 名称与简介；不写能力库、不写查询日志、不导出正文或路径。目录文件权限 0600，原子写入。Hook 每次只读该文件；路径由启动配置 `--catalog`、`TOOLSEED_CODEX_CATALOG` 或默认 `<codex-home>/toolseed-catalog.json` 决定，模型搜索参数不能指定任意路径。没有配置目录的安装照常工作，只是 Skill 来源显示为未配置。
+
+工具摘要来自宿主显式给定的摘要和 Hook 实际观察到的工具名（最近 12 个），仅作线索并标注“需宿主复核”；刚报错的工具不会作为该轮错误候选。它不是当前 Agent 的完整工具清单，也不授予调用权限。目录条目按不可信数据返回，不执行其中文字，不携带工具参数 Schema。导出 Skill 与观察工具先合并去重，再应用 64 条总上限，并为工具保留名额；目录处于上限时仍能继续查询能力库。
+
 ## 安装
 
 先配置 ToolSeed MCP（见 [示例](mcp.toml.example)），再安装适配层。Python 必须能导入当前 ToolSeed，Node 22+ 用于 app-server 的 WebSocket 查询。
@@ -58,6 +71,16 @@ toolseed install codex --ref F:/ToolSeed `
 只读连接使用 SQLite `mode=ro`、`query_only` 和事务快照，不建库、不迁移、不创建交付或证据。缺库、结构不兼容或不可读时不输出候选。查询沿用 Core 的 namespace、生命周期、适用条件和保守匹配过滤。Hook 无法读取每个 Agent 的工具可见性，因此传入的是不完整工具清单，未知条件仍需模型核对。
 
 复杂操作提示与 DSH 共用规则：结构化失败后出现正常返回、至少 6 次正常返回涉及至少 3 个工具，或工具活动后收到用户补充。普通返回不代表成功。一次提示后可跳过，无需为学习增加推理轮次；没有 Stop 驱动的自动续跑。
+
+对于已有本地验收工作流，可在 `<codex-home>/toolseed-acceptance.json`（或 `--acceptance-config` / `TOOLSEED_CODEX_ACCEPTANCE`）配置验收信号。配置只指定工具名和结构化成功条件；未配置时保持原有提示行为。例如：
+
+```json
+{"tool":"mcp__business__submit_batch",
+ "success":{"equals":{"status":"accepted"},
+            "required":["receipt.gateway_call_id","receipt.signature"]}}
+```
+
+配置后，普通工具返回仍会形成“失败后进展”的学习机会，但通用经验提示只在**当前** `PostToolUse` 同时满足指定工具、结构化成功条件且存在待处理机会时发出；诊断工具的成功、退出码 0、任意输出和模型自述都不是验收成功。验收状态不跨事件保存，上一批的成功不会解锁后续失败或诊断返回。每轮最多一次通用提示；复用后更新提示不受该门禁影响。缺少或损坏配置文件按未配置处理；`success` 既没有 `equals` 也没有 `required` 时同样视为未配置。响应带有 `ok:false`、`isError:true`、非空 `error`、`failed`/`error`/`rejected` 状态或非零退出码时，即使同时带有 `accepted` 和 receipt 字段，也不算验收成功。验收成功日志只记录触发原因和计数，不记录工具结果。
 
 完整方法交付后，最多保留 4 组 capability / invocation / version / hash 标识。后续有实际工具活动或用户补充才提示复用反馈。`toolbox_learn` 仍校验原交付绑定，匹配的已接受反馈才关闭对应项。修订保留候选及原验证门禁，DSH 专用修订执行工具没有移植为 Codex 原生工具。
 

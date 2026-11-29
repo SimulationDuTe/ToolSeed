@@ -113,7 +113,8 @@ class ReuseLearningTest(CoreTest):
         self.assertEqual(current["result"]["reuse_summary"]["observations"], [])
 
     def test_mismatched_capability_version_hash_and_invocation_are_rejected(self):
-        other = self.core.toolbox_learn(experience(name="other"))
+        other = self.core.toolbox_learn(experience(name="other"),
+                                        {"duplicate_policy": "allow_distinct"})
         for field, value in [("version_id", other["version_id"]), ("content_hash", "sha256:" + "0" * 64),
                              ("invocation_id", "inv_missing")]:
             data = feedback(self.delivery)

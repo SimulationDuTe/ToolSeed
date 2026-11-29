@@ -69,6 +69,28 @@ class CliTest(unittest.TestCase):
         finally:
             store.close()
 
+    def test_read_only_unified_search_returns_three_sources(self) -> None:
+        data = BASE / "unified"
+        _, saved = call("save", json.dumps(CANDIDATE), "--data-dir", str(data))
+        request = {
+            "query": ["clismoke 排查导出黑底", "找到查看图像 alpha 的工具"],
+            "context": {"discovery": {"catalog": [
+                {"kind": "skill", "id": "skill-image-alpha", "name": "image-alpha-inspector",
+                 "description": "检查 PNG 导出黑底与 alpha 透明通道"},
+                {"kind": "tool", "id": "tool-image-viewer", "name": "image_viewer",
+                 "description": "查看图像 alpha 通道与透明背景"},
+            ]}},
+        }
+        code, report = call("search", json.dumps(request, ensure_ascii=False),
+                            "--data-dir", str(data), "--read-only")
+        self.assertEqual(code, 0, report)
+        self.assertEqual({card["source_kind"] for card in report["results"]},
+                         {"procedure", "skill", "tool"})
+        procedure = next(card for card in report["results"] if card["source_kind"] == "procedure")
+        self.assertEqual(procedure["capability_id"], saved["capability_id"])
+        self.assertEqual(report["source_status"],
+                         {"procedure": "matched", "skill": "matched", "tool": "matched"})
+
     def test_read_only_search_does_not_create_a_missing_library(self) -> None:
         data = BASE / "missing-read-only"
         code, report = call("search", '{"query":"clismoke"}',
@@ -331,6 +353,14 @@ class CliTest(unittest.TestCase):
         self.assertTrue(delivered["ok"], delivered)
 
     def test_maintenance_report(self) -> None:
+        from toolseed import ToolSeed
+
+        core = ToolSeed(str(BASE))
+        try:
+            saved = core.toolbox_save(CANDIDATE, "cli maintenance")
+        finally:
+            core.close()
+        self.assertEqual(saved.get("status"), "accepted", saved)
         code, report = call("maintenance", "--data-dir", str(BASE))
         self.assertEqual(code, 0)
         self.assertIn("report", report)

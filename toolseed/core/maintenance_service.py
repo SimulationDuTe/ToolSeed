@@ -15,7 +15,10 @@ from .errors import (
 )
 from .evidence import (
     ASSESSMENT_WATERMARK_KEY,
+    EVENT_VERSION_VERIFICATION,
     FAILURE_CATEGORIES,
+    MAINTENANCE_CATEGORY_ALIASES,
+    VERIFICATION_WATERMARK_KEY,
     Evidence,
 )
 from .registry import Registry
@@ -35,8 +38,91 @@ class MaintenanceService:
         self.evidence = evidence
         self.candidates = candidates
 
-    def maintenance_report(self) -> dict[str, Any]:
-        return {"ok": True, "report": self.evidence.maintenance_report()}
+    @staticmethod
+    def _normalize_tool_changes(
+        tool_changes: Any,
+    ) -> tuple[dict[str, dict[str, Any]] | None, dict[str, Any] | None]:
+        if tool_changes is None:
+            return {}, None
+        if not isinstance(tool_changes, dict):
+            return None, error_response(INVALID_ARGUMENT, "tool_changes must be an object")
+        normalized: dict[str, dict[str, Any]] = {}
+        for raw_name, raw_change in tool_changes.items():
+            if not isinstance(raw_name, str) or not raw_name.strip():
+                return None, error_response(
+                    INVALID_ARGUMENT, "tool_changes keys must be non-empty strings"
+                )
+            name = raw_name.strip().casefold()
+            if isinstance(raw_change, dict):
+                before = raw_change.get("from", raw_change.get("from_version"))
+                after = raw_change.get("to", raw_change.get("to_version"))
+                if after is None:
+                    return None, error_response(
+                        INVALID_ARGUMENT,
+                        f"tool change for {raw_name} requires a to/to_version value",
+                    )
+                for label, value in (("from", before), ("to", after)):
+                    if value is not None and (
+                        isinstance(value, bool) or not isinstance(value, (str, int, float))
+                    ):
+                        return None, error_response(
+                            INVALID_ARGUMENT,
+                            f"tool change {label} for {raw_name} must be a scalar",
+                        )
+                normalized[name] = {"from": before, "to": after}
+            elif isinstance(raw_change, (str, int, float)) and not isinstance(raw_change, bool):
+                normalized[name] = {"from": None, "to": raw_change}
+            else:
+                return None, error_response(
+                    INVALID_ARGUMENT,
+                    f"tool change for {raw_name} must be a scalar or version object",
+                )
+        return normalized, None
+
+    def maintenance_report(
+        self,
+        *,
+        namespace: Any = None,
+        category: Any = None,
+        limit: Any = 50,
+        offset: Any = 0,
+        valid_for_days: Any = None,
+        tool_changes: Any = None,
+    ) -> dict[str, Any]:
+        if namespace is not None and not isinstance(namespace, str):
+            return error_response(INVALID_ARGUMENT, "namespace must be a string")
+        if category is not None:
+            if not isinstance(category, str):
+                return error_response(INVALID_ARGUMENT, "category must be a string")
+            if category not in MAINTENANCE_CATEGORY_ALIASES:
+                return error_response(INVALID_ARGUMENT, "unsupported maintenance category")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            return error_response(INVALID_ARGUMENT, "limit must be an integer from 1 to 500")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            return error_response(INVALID_ARGUMENT, "offset must be a non-negative integer")
+        if valid_for_days is not None and (
+            isinstance(valid_for_days, bool)
+            or not isinstance(valid_for_days, (int, float))
+            or valid_for_days <= 0
+        ):
+            return error_response(
+                INVALID_ARGUMENT, "valid_for_days must be a positive number"
+            )
+        normalized_changes, change_error = self._normalize_tool_changes(tool_changes)
+        if change_error is not None:
+            return change_error
+        try:
+            report = self.evidence.maintenance_report(
+                namespace=namespace,
+                category=category,
+                limit=limit,
+                offset=offset,
+                valid_for_days=valid_for_days,
+                tool_changes=normalized_changes,
+            )
+        except ValueError as exc:
+            return error_response(INVALID_ARGUMENT, str(exc))
+        return {"ok": True, "report": report}
 
     def version_report(self, version_id: Any) -> dict[str, Any]:
         if not isinstance(version_id, str):
@@ -46,8 +132,27 @@ class MaintenanceService:
             return error_response(INVALID_ARGUMENT, "version_id does not exist")
         return {"ok": True, "report": report}
 
-    def run_maintenance(self) -> dict[str, Any]:
-        report = self.evidence.maintenance_report()
+    def run_maintenance(
+        self,
+        *,
+        namespace: Any = None,
+        category: Any = None,
+        limit: Any = 50,
+        offset: Any = 0,
+        valid_for_days: Any = None,
+        tool_changes: Any = None,
+    ) -> dict[str, Any]:
+        report_result = self.maintenance_report(
+            namespace=namespace,
+            category=category,
+            limit=limit,
+            offset=offset,
+            valid_for_days=valid_for_days,
+            tool_changes=tool_changes,
+        )
+        if not report_result.get("ok"):
+            return report_result
+        report = report_result["report"]
         created: list[dict[str, Any]] = []
         skipped = 0
         for suggestion in report["suggestions"]:
@@ -55,20 +160,42 @@ class MaintenanceService:
             reason = str(suggestion.get("reason"))
             capability_id = suggestion.get("capability_id")
             version_id = suggestion.get("version_id")
-            dedup_key = ":".join(
-                (
-                    action,
-                    reason,
-                    str(capability_id or "-"),
-                    str(version_id or "-"),
+            dedup_fact = suggestion.get("dedup_fact")
+            if isinstance(dedup_fact, str) and dedup_fact:
+                dedup_key = ":".join(
+                    (
+                        action,
+                        reason,
+                        str(capability_id or "-"),
+                        str(version_id or "-"),
+                        dedup_fact,
+                    )
                 )
-            )
-            if action == "revalidate_evidence":
+            else:
+                dedup_key = ":".join(
+                    (
+                        action,
+                        reason,
+                        str(capability_id or "-"),
+                        str(version_id or "-"),
+                    )
+                )
+            if action == "revalidate_evidence" and reason == "stale_evidence":
+                # Preserve the pre-step-6 stale key so an existing proposal (including
+                # a genuine legacy row) is reused instead of duplicated.
                 evidence_ids = suggestion.get("evidence_ids") or []
                 digest = hashlib.sha1(
                     "|".join(sorted(str(item) for item in evidence_ids)).encode("utf-8")
                 ).hexdigest()[:12]
-                dedup_key += f":{digest}"
+                dedup_key = ":".join(
+                    (
+                        action,
+                        reason,
+                        str(capability_id or "-"),
+                        str(version_id or "-"),
+                        digest,
+                    )
+                )
             decision, is_new = self.evidence.create_decision(
                 action=action,
                 reason=reason,
@@ -77,6 +204,9 @@ class MaintenanceService:
                 version_id=version_id,
                 payload=suggestion,
             )
+            if decision is None:
+                skipped += 1
+                continue
             if is_new:
                 created.append(decision)
             else:
@@ -159,6 +289,119 @@ class MaintenanceService:
                 SAVE_PERSISTENCE_FAILED, "decision application could not be durably recorded"
             )
 
+    def _apply_expired_verification(
+        self,
+        decision: dict[str, Any],
+        payload: dict[str, Any],
+        resolution: str | None,
+    ) -> dict[str, Any]:
+        """Close an expired-verification decision with new, independent proof.
+
+        Reassessing the old event is deliberately not enough: only a fresh
+        ``version_verification`` row recorded after this decision was proposed may
+        close it. The same validity rule (see ``Evidence.verification_expiry``)
+        decides both the report and this check.
+        """
+        capability_id = decision.get("capability_id") or payload.get("capability_id")
+        version_id = payload.get("version_id")
+        content_hash = payload.get("content_hash")
+        valid_for_days = payload.get("valid_for_days")
+        watermark = payload.get(VERIFICATION_WATERMARK_KEY)
+        if not isinstance(capability_id, str) or not isinstance(version_id, str):
+            return error_response(
+                INVALID_ARGUMENT,
+                "verification_expired decision is missing capability/version scope",
+            )
+        if not isinstance(content_hash, str) or not content_hash:
+            return error_response(
+                INVALID_ARGUMENT,
+                "verification_expired decision is missing the version content hash",
+                reason_code="VERIFICATION_SCOPE_MISMATCH",
+            )
+        if (
+            isinstance(valid_for_days, bool)
+            or not isinstance(valid_for_days, (int, float))
+            or valid_for_days <= 0
+        ):
+            return error_response(
+                INVALID_ARGUMENT,
+                "verification_expired decision carries no usable validity window",
+                reason_code="VALIDITY_WINDOW_MISSING",
+            )
+        if isinstance(watermark, bool) or not isinstance(watermark, int) or watermark < 0:
+            return error_response(
+                INVALID_ARGUMENT,
+                "verification_expired decision carries no usable verification offset; "
+                "dismiss it and let maintenance raise a new one",
+                reason_code=REASON_WATERMARK_MISSING,
+            )
+
+        row = self.store.db.execute(
+            "SELECT e.event_id, e.capability_id, e.version_id, e.content_hash, "
+            "e.verification_outcome, e.source_type, e.verification_json, e.created_at, "
+            "(SELECT a.validity FROM evidence_validity_assessments a "
+            " WHERE a.evidence_id = e.event_id ORDER BY a.rowid DESC LIMIT 1) AS validity "
+            "FROM evidence_events e "
+            "WHERE e.event_type = ? AND e.rowid > ? AND e.capability_id = ? "
+            "AND e.version_id = ? AND e.content_hash = ? "
+            "ORDER BY e.rowid DESC LIMIT 1",
+            (
+                EVENT_VERSION_VERIFICATION,
+                watermark,
+                capability_id,
+                version_id,
+                content_hash,
+            ),
+        ).fetchone()
+        if row is None:
+            return error_response(
+                INVALID_ARGUMENT,
+                "no version verification was recorded after this decision; run an "
+                "independent verification for this version and content hash first",
+                reason_code="VERIFICATION_REQUIRED",
+            )
+        qualification = self.evidence.verification_qualification(
+            row,
+            capability_id=capability_id,
+            version_id=version_id,
+            content_hash=content_hash,
+        )
+        if not qualification["qualified"]:
+            return error_response(
+                INVALID_ARGUMENT,
+                "the latest post-decision verification is not qualified",
+                reason_code=qualification["reason"],
+            )
+        expiry = self.evidence.verification_expiry(row["created_at"], valid_for_days)
+        if not expiry["known"]:
+            return error_response(
+                INVALID_ARGUMENT,
+                "verification has no timestamp and cannot be proven fresh",
+                reason_code="VERIFICATION_TIMESTAMP_MISSING",
+            )
+        if expiry["expired"]:
+            return error_response(
+                INVALID_ARGUMENT,
+                "the latest verification is already outside its validity window",
+                reason_code="VERIFICATION_EXPIRED",
+            )
+
+        self.evidence.mark_decision_applied(
+            decision_id=decision["decision_id"],
+            resolution=resolution or f"verification:{row['event_id']}",
+        )
+        return {
+            "ok": True,
+            "decision": self.evidence.get_decision(decision["decision_id"]),
+            "verification": {
+                "event_id": row["event_id"],
+                "source_type": row["source_type"],
+                "verification_outcome": row["verification_outcome"],
+                "valid_until": expiry["valid_until"],
+            },
+            "applied": True,
+        }
+
     def _apply_evolution_decision(
         self,
         decision_id: str,
@@ -228,6 +471,8 @@ class MaintenanceService:
             }
 
         if decision["action"] == "revalidate_evidence":
+            if decision["reason"] == "verification_expired":
+                return self._apply_expired_verification(decision, payload, resolution)
             evidence_ids = payload.get("evidence_ids")
             version_id = payload.get("version_id")
             if (
