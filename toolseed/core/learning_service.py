@@ -94,13 +94,16 @@ class LearningService:
                     else cap["namespace"] if cap else ""
                 )
                 try:
-                    candidate, structure, verdict, reasons = self.candidates.check_candidate(
-                        candidate, structure
+                    candidate, checked_structure, verdict, reasons = (
+                        self.candidates.check_candidate(candidate, structure)
                     )
                 except CandidateError as exc:
                     return error_response(exc.code, exc.message)
                 except ValueError:
                     return error_response(CONTRACT_VIOLATION, "invalid experience structure")
+                # Keep using the checked structure; check_candidate echoes the
+                # normalized input, so only fall back if it omits one.
+                structure = checked_structure if checked_structure is not None else structure
                 if verdict == "blocked":
                     return error_response(POLICY_BLOCKED, reasons[0])
                 if duplicate_policy not in ("review", "allow_distinct"):

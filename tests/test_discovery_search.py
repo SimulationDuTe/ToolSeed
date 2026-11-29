@@ -5,7 +5,6 @@ import json
 from unittest.mock import patch
 
 from tests.helpers import CoreTest, candidate
-from toolseed import ToolSeed
 from toolseed.core import search as search_module
 from toolseed.core.evidence import EVENT_SEARCH
 from toolseed.core.search import Search
@@ -173,7 +172,7 @@ class ContractTest(CoreTest):
     case = "discovery-contract"
 
     def test_legacy_string_search_keeps_shape(self) -> None:
-        saved = self.save()
+        self.save()
         result = self.core.toolbox_search("timeout")
         self.assertEqual(set(result), {"results"})
         self.assertEqual(len(result["results"]), 1)

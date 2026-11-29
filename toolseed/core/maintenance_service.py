@@ -100,15 +100,14 @@ class MaintenanceService:
             return error_response(INVALID_ARGUMENT, "limit must be an integer from 1 to 500")
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
             return error_response(INVALID_ARGUMENT, "offset must be a non-negative integer")
-        if valid_for_days is not None:
-            if (
-                isinstance(valid_for_days, bool)
-                or not isinstance(valid_for_days, (int, float))
-                or valid_for_days <= 0
-            ):
-                return error_response(
-                    INVALID_ARGUMENT, "valid_for_days must be a positive number"
-                )
+        if valid_for_days is not None and (
+            isinstance(valid_for_days, bool)
+            or not isinstance(valid_for_days, (int, float))
+            or valid_for_days <= 0
+        ):
+            return error_response(
+                INVALID_ARGUMENT, "valid_for_days must be a positive number"
+            )
         normalized_changes, change_error = self._normalize_tool_changes(tool_changes)
         if change_error is not None:
             return change_error

@@ -6,6 +6,28 @@ import json
 import sqlite3
 from typing import Any
 
+from .dedup import (
+    applicability_key as _applicability_key,
+)
+from .dedup import (
+    list_key as _list_key,
+)
+from .dedup import (
+    method_key,
+    name_key,
+)
+from .dedup import (
+    text_key as _text_key,
+)
+from .dedup import (
+    version_method as _version_method_key,
+)
+from .dedup_index import (
+    DEDUP_CANDIDATE_SQL,
+)
+from .dedup_index import (
+    candidate_version_ids as dedup_candidate_ids,
+)
 from .errors import (
     CAPABILITY_ARCHIVED,
     CAPABILITY_NOT_FOUND,
@@ -20,21 +42,8 @@ from .evidence import (
     EVENT_PROCEDURE_SAVED,
     Evidence,
 )
-from .dedup import (
-    applicability_key as _applicability_key,
-    list_key as _list_key,
-    method_key,
-    name_key,
-    text_key as _text_key,
-    version_method as _version_method_key,
-)
-from .dedup_index import (
-    DEDUP_CANDIDATE_SQL,
-    candidate_version_ids as dedup_candidate_ids,
-)
 from .index import (
     candidate_sql_narrow,
-    candidate_version_ids_narrow,
     method_terms_for,
 )
 from .knowledge import (

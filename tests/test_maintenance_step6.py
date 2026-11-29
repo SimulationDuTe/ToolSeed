@@ -158,7 +158,7 @@ class MaintenanceStep6Test(CoreTest):
         self.assertEqual(beta_report["summary"]["duplicate_groups"], 0)
 
     def test_filters_pagination_and_expired_verification(self):
-        primary, _, _, _ = self._fixture()
+        _, _, _, _ = self._fixture()
         page = self._report(namespace="alpha", category="duplicates", limit=1, offset=0)
         self.assertEqual(page["summary"]["duplicate_groups"], 1)
         self.assertEqual(page["pagination"]["total"], 1)
@@ -186,11 +186,11 @@ class MaintenanceStep6Test(CoreTest):
 
     def test_decisions_dedup_dismiss_and_new_trigger(self):
         primary, _, _, _ = self._fixture()
-        params = dict(
-            namespace="alpha",
-            limit=100,
-            tool_changes={"inspect_alpha": {"from": 1, "to": 2}},
-        )
+        params = {
+            "namespace": "alpha",
+            "limit": 100,
+            "tool_changes": {"inspect_alpha": {"from": 1, "to": 2}},
+        }
         first = self.core.run_maintenance(**params)
         self.assertTrue(first["ok"], first)
         actions = {item["action"] for item in first["created"]}
@@ -231,7 +231,7 @@ class MaintenanceStep6Test(CoreTest):
         self.assertIn("diagnose_failure", {item["action"] for item in fourth["created"]})
 
     def test_archive_and_rollback_are_explicit_and_audited(self):
-        primary, duplicate, other_namespace, revision = self._fixture()
+        _, duplicate, other_namespace, _ = self._fixture()
         archived = self.core.archive(duplicate["capability_id"], "duplicate review")
         self.assertTrue(archived["archived"], archived)
         self.assertFalse(any(
@@ -577,13 +577,15 @@ class MaintenanceStep6Test(CoreTest):
 
         try:
             self.assertIsNot(other.store.db, self.core.store.db)
-            with patch("toolseed.core.evidence.now", return_value="2030-01-01T00:00:00+00:00"):
-                with patch.object(
+            with (
+                patch("toolseed.core.evidence.now", return_value="2030-01-01T00:00:00+00:00"),
+                patch.object(
                     self.core.evidence, "create_decision", side_effect=race_then_create
-                ):
-                    result = self.core.run_maintenance(
-                        namespace="alpha", category="evidence", limit=100, valid_for_days=1
-                    )
+                ),
+            ):
+                result = self.core.run_maintenance(
+                    namespace="alpha", category="evidence", limit=100, valid_for_days=1
+                )
         finally:
             other.close()
         self.assertEqual(len(raced), 1, raced)

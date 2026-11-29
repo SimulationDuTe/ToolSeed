@@ -12,7 +12,6 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .dedup import KEY_METHOD, KEY_NAME
 from .registry import STATUS_READY, new_id, now
 from .storage import Store
 
@@ -740,15 +739,15 @@ class Evidence:
             }
 
         merged: dict[tuple[str, frozenset[str]], dict[str, Any]] = {}
-        for (kind, group_namespace, key_hash), members in by_key.items():
-            if len(members) < 2:
+        for (kind, group_namespace, key_hash), versions_by_id in by_key.items():
+            if len(versions_by_id) < 2:
                 continue
-            member_ids = frozenset(members)
+            member_ids = frozenset(versions_by_id)
             entry = merged.setdefault(
                 (group_namespace, member_ids),
                 {
                     "namespace": group_namespace,
-                    "members": members,
+                    "members": versions_by_id,
                     "reasons": set(),
                     "key_facts": set(),
                 },
@@ -758,7 +757,9 @@ class Evidence:
 
         groups: list[dict[str, Any]] = []
         for (group_namespace, member_ids), entry in merged.items():
-            members = [entry["members"][version_id] for version_id in sorted(member_ids)]
+            member_versions = [
+                entry["members"][version_id] for version_id in sorted(member_ids)
+            ]
             reasons = sorted(entry["reasons"])
             key_facts = sorted(entry["key_facts"])
             group_id = self._fact_digest(
@@ -774,9 +775,13 @@ class Evidence:
                     "namespace": group_namespace,
                     "reasons": reasons,
                     "reason": "exact_duplicate_key",
-                    "members": members,
-                    "capability_ids": [member["capability_id"] for member in members],
-                    "current_version_ids": [member["version_id"] for member in members],
+                    "members": member_versions,
+                    "capability_ids": [
+                        member["capability_id"] for member in member_versions
+                    ],
+                    "current_version_ids": [
+                        member["version_id"] for member in member_versions
+                    ],
                 }
             )
         groups.sort(key=lambda item: (item["namespace"], item["members"][0]["version_id"]))

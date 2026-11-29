@@ -72,10 +72,11 @@ class DedupIndexTest(CoreTest):
                 raise RuntimeError("injected mid-backfill failure")
             return real_index(db, version_id)
 
-        with mock.patch("toolseed.core.dedup_index.index_version",
-                        side_effect=flaky_index):
-            with self.assertRaises(RuntimeError):
-                ToolSeed(self.dir)
+        with (
+            mock.patch("toolseed.core.dedup_index.index_version", side_effect=flaky_index),
+            self.assertRaises(RuntimeError),
+        ):
+            ToolSeed(self.dir)
 
         db = sqlite3.connect(self.dir / "toolseed.sqlite3")
         try:
