@@ -12,6 +12,8 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from . import dedup_index
+from . import index as search_index
 from .errors import AMBIGUOUS_CAPABILITY_NAME, CAPABILITY_NOT_FOUND, INVALID_ARGUMENT
 from .storage import Store
 
@@ -32,6 +34,7 @@ def new_id(prefix: str) -> str:
 class Registry:
     def __init__(self, store: Store) -> None:
         self.store = store
+        self.last_metadata_queries: list[tuple[str, list[Any]]] = []
 
     # -- capability -------------------------------------------------------
     def create_capability(self, name: str, namespace: str = "global") -> str:
@@ -158,6 +161,8 @@ class Registry:
                     "UPDATE capabilities SET current_version_id = ? WHERE capability_id = ?",
                     (version_id, capability_id),
                 )
+            search_index.index_version(db, version_id)
+            dedup_index.index_version(db, version_id)
         return self.get_version(version_id)  # type: ignore[return-value]
 
     def create_with_version(
@@ -205,6 +210,8 @@ class Registry:
                     "UPDATE capabilities SET current_version_id = ? WHERE capability_id = ?",
                     (version_id, capability_id),
                 )
+            search_index.index_version(db, version_id)
+            dedup_index.index_version(db, version_id)
         capability = self.get_capability(capability_id)
         version = self.get_version(version_id)
         assert capability is not None and version is not None
@@ -375,3 +382,108 @@ class Registry:
         return [({"capability_id": row["c_id"], **{key: row["c_" + key] for key in
                  ("name", "namespace", "created_at", "current_version_id", "archived_at", "quarantined_at")}}, row)
                 for row in rows]
+
+    # The candidate load must start from the version primary key, never from a
+    # namespace scan over every capability. CROSS JOIN pins that join order.
+    VERSION_SELECT = (
+        "SELECT c.capability_id AS c_id, c.name AS c_name, c.namespace AS c_namespace, "
+        "c.created_at AS c_created_at, c.current_version_id AS c_current_version_id, "
+        "c.archived_at AS c_archived_at, c.quarantined_at AS c_quarantined_at, v.* "
+        "FROM capability_versions v CROSS JOIN capabilities c "
+        "WHERE c.capability_id = v.capability_id AND c.current_version_id = v.version_id "
+        "AND c.archived_at IS NULL AND c.quarantined_at IS NULL AND v.status = 'ready'"
+    )
+    MAX_PARAMS = 400
+
+    def _pairs(self, rows: list[sqlite3.Row]) -> list[tuple[dict[str, Any], sqlite3.Row]]:
+        return [({"capability_id": row["c_id"], **{key: row["c_" + key] for key in
+                  ("name", "namespace", "created_at", "current_version_id", "archived_at",
+                   "quarantined_at")}}, row)
+                for row in rows]
+
+    def _namespace_clause(self, namespaces: tuple[str, ...] | None) -> tuple[str, list[Any]]:
+        if namespaces is None:
+            return "", []
+        placeholders = ", ".join("?" for _ in namespaces)
+        return f" AND c.namespace IN ({placeholders})", list(namespaces)
+
+    def version_statements(
+        self,
+        version_ids: set[str] | list[str],
+        namespaces: tuple[str, ...] | None = None,
+    ) -> list[tuple[str, list[Any]]]:
+        """The exact load statements for these ids, for diagnostics and planning."""
+        ids = sorted({item for item in version_ids if item})
+        if not ids:
+            return []
+        scope, scope_params = self._namespace_clause(namespaces)
+        statements: list[tuple[str, list[Any]]] = []
+        for start in range(0, len(ids), self.MAX_PARAMS):
+            chunk = ids[start : start + self.MAX_PARAMS]
+            placeholders = ", ".join("?" for _ in chunk)
+            statements.append((
+                self.VERSION_SELECT + f" AND v.version_id IN ({placeholders})" + scope
+                + " ORDER BY c.created_at, v.version_id",
+                [*chunk, *scope_params],
+            ))
+        return statements
+
+    def deliverable_versions(
+        self,
+        version_ids: set[str] | list[str],
+        namespaces: tuple[str, ...] | None = None,
+    ) -> list[tuple[dict[str, Any], sqlite3.Row]]:
+        """Authority-gated rows for the given version ids only."""
+        pairs: list[tuple[dict[str, Any], sqlite3.Row]] = []
+        for sql, params in self.version_statements(version_ids, namespaces):
+            pairs.extend(self._pairs(self.store.db.execute(sql, params).fetchall()))
+        return pairs
+
+    def deliverable_metadata(
+        self,
+        version_ids: set[str] | list[str],
+        namespaces: tuple[str, ...] | None = None,
+        *,
+        limit: int = 64,
+    ) -> list[tuple[dict[str, Any], sqlite3.Row]]:
+        """Lightweight authority-gated rows for low-confidence hint scoring.
+
+        The database, not Python, applies the cap. ``content`` and
+        ``knowledge_json`` are deliberately not selected: hint scoring only
+        needs the manifest/name fields, and a bounded query must not turn into
+        a full candidate-body load.
+        """
+        ids = sorted({item for item in version_ids if item})
+        self.last_metadata_queries = []
+        if not ids or limit <= 0:
+            return []
+        scope, scope_params = self._namespace_clause(namespaces)
+        pairs: list[tuple[dict[str, Any], sqlite3.Row]] = []
+        for start in range(0, len(ids), self.MAX_PARAMS):
+            remaining = limit - len(pairs)
+            if remaining <= 0:
+                break
+            chunk = ids[start : start + self.MAX_PARAMS]
+            placeholders = ", ".join("?" for _ in chunk)
+            sql = (
+                "SELECT c.capability_id AS c_id, c.name AS c_name, "
+                "c.namespace AS c_namespace, c.created_at AS c_created_at, "
+                "c.current_version_id AS c_current_version_id, "
+                "c.archived_at AS c_archived_at, c.quarantined_at AS c_quarantined_at, "
+                "v.version_id AS version_id, v.manifest_json AS manifest_json, "
+                "v.content_hash AS content_hash, v.status AS status "
+                "FROM capability_versions v CROSS JOIN capabilities c "
+                "WHERE c.capability_id = v.capability_id "
+                "AND c.current_version_id = v.version_id "
+                "AND c.archived_at IS NULL AND c.quarantined_at IS NULL "
+                "AND v.status = 'ready' "
+                f"AND v.version_id IN ({placeholders})" + scope
+                + " ORDER BY c.created_at, v.version_id LIMIT ?"
+            )
+            pairs.extend(self._pairs(
+                self.store.db.execute(
+                    sql, [*chunk, *scope_params, remaining]
+                ).fetchall()
+            ))
+            self.last_metadata_queries.append((sql, [*chunk, *scope_params, remaining]))
+        return pairs

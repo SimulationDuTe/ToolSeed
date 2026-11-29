@@ -239,9 +239,9 @@ python -m toolseed.ui --data-dir /absolute/path/to/.toolseed
 |---|---|
 | `toolbox_search(query, context?)` | 先硬筛选（版本 `ready`、能力未退役/整体隔离、适用条件不冲突），再按名称/标签/描述/内容关键词排序；默认最多 3 条，可用 `ToolSeed(..., max_results=5)` 调到硬上限 5，允许空结果 |
 | `toolbox_save(candidate, intent, context?)` | 接收唯一一种 JSON `candidate`；规范化、校验、哈希、查重后持久化，返回 `accepted` 与 `version_status` |
-| `toolbox_run(capability, args?, options?)` | 解析稳定 `capability_id` 或无歧义名称，交付当前 `ready` 版本的 Procedure 正文，并记录 Invocation |
+| `toolbox_run(capability, args?, options?)` | 解析稳定 `capability_id` 或无歧义名称，交付当前 `ready` 版本的 Procedure 并记录 Invocation；默认 `view=text` 只返回完整 `result.content`，`structured` / `legacy` 显式选择结构化字段 |
 | `toolbox_stats()` | 只读统计：能力/版本状态、搜索、交付、重复命中、证据事件与任务结果信号（`signals`/`measured` 区分“没有信号”和“零结果”） |
-| `toolbox_learn(experience, context?)` | 保存模型提炼的方法、失败教训、工具用法；复用后可绑定交付记录向原能力追加观察或提出增量修订，避免重复建能力；修订保持候选门禁 |
+| `toolbox_learn(experience, context?)` | 保存模型提炼的方法、失败教训、工具用法；先过内容门禁，再查重：精确重复补观察，高置信疑似重复返回 `needs_review` 且不写库；复用后可绑定交付记录向原能力追加观察或提出增量修订，修订保持候选门禁 |
 
 DSH 新增经验提炼提示，帮助模型在操作后判断值得留下什么；无需先生成脚本。
 接口示例、触发时机与部署要求见[从任务经验到可复用能力](EXPERIENCE-LEARNING.md)。
@@ -257,6 +257,53 @@ DSH 还可通过[宿主执行修订验证](REVISION-ACTIVATION.md)，在实际�
 `UNSUPPORTED_CAPABILITY_KIND`、`CONTRACT_VIOLATION`、`POLICY_BLOCKED`、
 `CAPABILITY_QUARANTINED`、`CAPABILITY_ARCHIVED`、`SAVE_PERSISTENCE_FAILED`。
 不使用缩短的错误码别名，以免后续协议迁移。
+
+### 统一发现搜索（第 4 步）
+
+同一次 `toolbox_search` 可以同时查能力库 procedure、宿主 Skill 摘要和宿主工具摘要。
+`query` 接受字符串，或 1–3 条非空字符串的数组（每条最多 600 字符）。数组查询或带
+`context.discovery` 时进入统一路径；未给 `sources` 默认查三类，也可只取
+`procedure`、`skill`、`tool` 的子集。旧式单字符串且无 `discovery` 时保持原返回结构、
+默认结果数、长度上限、错误码与排序。
+
+```json
+{"query":["排查透明 PNG 导出后出现黑底","找到查看图像 alpha 的工具"],
+ "context":{"discovery":{"sources":["procedure","skill","tool"],
+   "catalog":[{"kind":"skill","id":"banner-design","name":"banner-design",
+               "description":"Design banners for social media, ads, and print."}]}}}
+```
+
+目录项只接受 `kind`（`skill`/`tool`）、`id`、`name`、`description` 四个键；合计最多
+64 条，ID 与名称各 128 字符，描述 220 字符。统一结果是一个 `results` 数组，每张卡带
+`source_kind`、`source_id`、`name`、`summary`、`sub_questions`、`match` 与
+`next_step`：procedure 保留 `capability_id`/`version_id`/适用条件并指向 `toolbox_run`，
+skill 指向宿主 `skill_load`，tool 指向宿主工具查询入口。skill/tool 卡带
+`verification_required`，目录摘要只是不可信数据，不能授予调用权限。`source_status`
+区分 `matched`、`empty`、`not_configured`、`unavailable`。
+
+整次请求在同一个 SQLite 读快照内合并各子问题的索引词、只查一次索引并批量加载候选版本，
+只记录一次搜索活动。所有 procedure 先过本次命名空间、当前 ready、归档、隔离和适用性检查
+再进入候选池；显式 ID 只在其命名空间内解析。数组查询带 `context.recall` 时，每个子问题
+沿用同一召回线索并保持保守匹配，ID 或名称精确不会升级为宽松命中。
+
+每个子问题先合并 procedure、skill、tool 三类候选，按完整 ID/名称优先、再按来源内部名次
+排序；全局条目在同分时先于项目条目，稳定 ID 只作最终并列。随后交替覆盖子问题。结果按
+`(source_kind, source_id)` 去重，并在限制卡片数量前建立完整的子问题映射。显式统一搜索
+最多 5 张卡，候选 JSON 合计 4 KiB：先用轻量字段估算候选并确定可展示项，再为已选版本读取
+证据；超限时先裁剪摘要，再裁剪或省略可选证据（学习、复用、验证摘要），保留能力 ID、版本、
+适用条件和打开方式，仍超限则跳过该卡并继续考虑排序靠后的候选；五张是最终输出上限。Hook
+自动召回仍为最多 2 张卡、每轮最多 3 次查询和原超时预算。
+
+MCP 服务可用启动参数 `--catalog <path>` 选定同一份本地目录摘要，路径只来自进程配置，
+模型的搜索参数不能要求读取任意路径；文件缺失视为未配置，不可读或损坏记为
+`unavailable`，合法空目录或全部未命中记为 `empty`。进程目录可提供 Skill，也可为本次请求
+携带的可见工具补充摘要。请求带有 `catalog` 键（包括明确的 `[]`）时，工具候选以该可见快照
+为准，进程目录只补充快照内工具的简介，不能扩张或清空当前 Agent 的工具清单；请求没有该键
+的显式搜索才可从进程目录发现工具。合法空目录只影响来源状态，不从请求 `sources` 推定它
+拥有或可以清空工具来源。调用方传入的 discovery 结构和目录先校验，再与进程目录合并；非法
+请求仍返回 `INVALID_ARGUMENT`。进程目录状态通过私有参数传递，公开 context 中的
+`_host_catalog_kinds` 按未知字段忽略。目录文件不写入能力库，摘要不进入查询日志。未配置
+目录的安装照常支持 procedure 搜索。
 
 ## Candidate 格式
 
@@ -322,8 +369,27 @@ ID 直查允许查看条件冲突，但交付会拒绝已知冲突。详细语�
 - 只有新建 Capability 的 clean 版本会直接进入 `ready`；修订版本必须经过
   `record-verification` + `promote-version`，验证证据必须绑定版本内容哈希、发生在候选创建之后，
   且 revision 必须提供 `regression_case_ids`。
-- 非精确重复的新保存会在响应中返回 `possible_duplicates`，按同名、共享标签和元数据相似度
-  给出最多 3 条提示；它只用于人工判断，不阻塞保存，也不自动合并。
+- `toolbox_learn` 先过内容门禁，再在写入前于同一命名空间的当前可交付版本中查重。命中门禁时
+  默认 `review` 与 `allow_distinct` 都返回 `POLICY_BLOCKED`，且不写能力、版本或学习事件。
+  查重只按规范化名称相同且适用条件一致，或规范化方法相同且适用条件、适用场景、排除条件
+  一致两条规则收窄候选：有效结构化版本比较存储的 `method`，旧纯文本版本比较该版本实际
+  存储的 `content`。命中返回 `status: "needs_review"`、`learning_action:
+  "possible_duplicate"` 和最多 3 个候选，不创建能力、版本或学习事件；3 张只是过滤后的
+  输出上限。`context.duplicate_policy` 默认 `review`，显式 `allow_distinct` 才会在用途确实
+  不同时继续保存，但仍先过内容门禁。
+- 候选读库使用可写库内的附加精确键索引，不使用固定标题、标签和通用词拼成的全文并集：
+  第一组是 `命名空间 + 归一化名称 + 归一化适用性`，第二组是
+  `命名空间 + 归一化完整方法 + 归一化适用性 + 适用场景 + 排除条件`。文本统一 NFC、
+  `casefold()` 和空白折叠，保留数字与符号；键为规范化 JSON 的 SHA-256。结构化版本取
+  经校验的 `method`，旧纯文本取实际存储的 `content`。旧 v8 库首次可写打开时事务化建表
+  并全量回填；已有索引的库重开时只处理 `dedup_pending`，不会因旧进程新增一条而重建
+  已有的 5,000 条。已经打开的新版进程在下一次 `toolbox_learn` 的现有写事务里补齐新增
+  待办，键写入和待办删除一起提交，失败可重试；旧进程即使清空 `search_pending`，也不会
+  丢掉查重待办。精确键和待办只提供候选，当前版本、`ready`、归档、隔离和命名空间仍由
+  权威表校验。低置信提示只读数据库侧限量的轻量元数据，最多 64 条 manifest，不读取
+  `content`；过大的共享标签组在 SQL 侧截断后直接抑制。
+- 非精确重复的新保存仍会返回低置信 `possible_duplicates`（同名、共享标签、元数据相似），
+  它只用于判断，不阻塞保存，也不自动合并；高置信 `needs_review` 单独处理。
 - 内容检查分三档：
   - 明显的凭据/密钥或“绕过策略/泄露秘密”指令 → 拒绝保存，返回 `POLICY_BLOCKED`；
   - 破坏性或高风险操作（如 `rm -rf`、`drop table`）→ 允许保存，但版本保持 `candidate`，
@@ -344,8 +410,12 @@ ID 直查允许查看条件冲突，但交付会拒绝已知冲突。详细语�
 
 - 只交付能力未退役/整体隔离时，该能力的当前 `ready` 版本；直接 ID 也不能绕过状态检查。
 - 返回 `mode: "agent_guided"`、`execution_status: "guidance_delivered"`、
-  `task_outcome: "unknown"`、`content_hash`，以及 `result.content`、`when_to_use`、`not_for`、
+  `task_outcome: "unknown"`、`content_hash`，以及 `when_to_use`、`not_for`、
   `applicability`、`applicability_check`、`verification_summary`。
+- `options.view` 选择返回方式：`text`（默认）只返回完整 `result.content`；`structured`
+  返回完整 `result.experience` 并省略渲染正文，纯文本能力回退为 `text`；`legacy` 同时返回
+  两个字段。三种视图保留同一组 ID、适用条件与交付语义，默认正文不截短。
+- 未知 `view` 返回 `INVALID_ARGUMENT`，且在记录 Invocation 前拒绝，不产生成功交付记录。
 - `options` 可提供环境字段，已知冲突返回 `CONTRACT_VIOLATION` / `APPLICABILITY_MISMATCH`，
   不创建交付记录。未知字段不变成已兼容，Agent 仍须检查权限与具体任务前提。
 - 同时记录一次 Invocation 和 `procedure_delivered` 事件；**交付本身不是任务成功证据**。
@@ -388,7 +458,17 @@ P1 第一块已实现：
   `ready` 版本；高风险内容仍会被拒绝；
 - 版本/能力隔离时自动把该版本相关证据追加为 `stale`，原始事件不改写；
 - `maintenance_report()`：汇总未评估/失效证据、重复失败与开放诊断，给出建议动作但不自动改能力；
+  第 6 步起同时返回 `summary`、分页后的 `pending_items`、`pagination` 与筛选信息，集中列出
+  疑似重复、证据过期/依赖变化、待审修订和重复失败。疑似重复只按第 5 步精确键在同一
+  namespace 内分组，排除归档、隔离和非当前版本，列表不读取方法正文；`valid_for_days`
+  按版本最新有效验证时间判断过期，`tool_changes` 只标记 manifest 明确声明的依赖工具；
+  缺少有效验证或工具清单不完整时保留 `unknown` 计数，不修改历史证据或当前指针。
+  显式分页（非默认 `limit=50`/`offset=0`）或显式筛选时，`pending_items`、建议、
+  `duplicate_scan.groups` 与 `repeated_failures` 都只描述当前页；`groups_total` 等扫描计数
+  仍覆盖完整结果；空页不产生建议；
 - `run_maintenance()`：把建议转成去重的 `evolution_decisions`，供人工查看/驳回；
+  重复运行相同对象、版本和触发事实只保留一条；驳回后同一事实不复活，新版本或新触发事实
+  可重新提审；显式分页时只为当前页生成决策，空页写入 0 条；
 - `apply_evolution_decision()`：自动应用 `diagnose_failure` 决策并原子写入诊断；
   对 `revalidate_evidence` 决策，必须先对决策范围内的每条证据重新评估为 `valid`，
   且该评估必须**记录在决策创建之后**（按评估表的记录顺序判定，不使用时间戳）；
@@ -418,10 +498,23 @@ P1 第一块已实现：
    - 证据必须属于该决策对应的版本；
 4. 全部通过才把决策标记为 `applied`；任一条不满足则拒绝，决策保持 `proposed`；
 5. Core 不会自动把旧证据改成 `valid`，也不会因为“决策存在”就默认通过；
-6. 升级前的旧决策没有 `assessment_watermark`，一律拒绝应用。恢复路径：直接对范围内证据调用
+6. `verification_expired` 不走旧的重新评估路径。报告和结案共用
+   `verification_qualification()` 和 `verification_expiry()`：记录须属于同一能力、同一版本和
+   同一内容哈希，结果 `passed`、最新有效性为 `valid`，来源属于
+   `INDEPENDENT_SOURCE_TYPES`（`test_runner`/`external_system`/`human`），验证 JSON 具备
+   `method`、`input_ref`、`artifact_ref` 和非空 `case_ids`。`failed`、`unknown`、`agent`、
+   `harness` 都不能刷新有效期或结案；没有合格记录时报告计入 `unknown_verifications`，
+   合格记录已过期时继续提示 `verification_expired`。关闭还必须依赖决策创建后新产生的记录，
+   旧事件重新标 `valid`、其他版本或哈希的记录均不能关闭；同一秒内的先后由证据表 `rowid`
+   判断，不用时间戳；
+7. `run_maintenance()` 在报告扫描后、写入过期决策前，会在同一个写事务内重查最新合格记录。
+   若另一连接已提交合格验证、该项不再过期，本次新增决策为 0；仍需重验时才生成决策，
+   并在同一事务中写入 `verification_watermark`；
+8. 升级前的旧决策没有 `assessment_watermark`，一律拒绝应用。恢复路径：直接对范围内证据调用
    `assess_evidence(..., "valid", ...)` 完成真正的重评，再用 `dismiss_evolution_decision(...)`
    关闭旧决策——重评后该证据不再属于 stale 集合，维护流程不会为它再生成建议；若 stale 集合
    已经变化，维护流程会生成带有效 `assessment_watermark` 的新决策，可正常应用。
+   `stale_evidence` 仍保留上述重新评估流程；`verification_expired` 不接受这种方式结案。
 
 ### 维护决策的恢复代际
 
@@ -447,6 +540,8 @@ SQLite 文件。这样不同 MCP 客户端可以共享同一能力库；项目�
 - `toolseed.sqlite3`
   - `capabilities`：稳定身份、名称、namespace、当前版本指针、能力级 `archived_at` / `quarantined_at`
   - `capability_versions`：不可变版本、规范化 Manifest、Procedure 正文、`content_hash`、版本状态
+  - `dedup_keys`：查重附加精确键，`(key_kind, key_hash, version_id)` 主键，按 `(key_kind, namespace, key_hash)` 查询
+  - `dedup_pending`：旧进程写入版本的独立查重待办，下一次可写学习会回填
   - `invocations`：每次 Procedure 交付记录
   - `evidence_events`：追加式事件，原始事件不被静默改写
   - `evidence_validity_assessments`：P1 证据有效性评估（追加式）
@@ -454,11 +549,19 @@ SQLite 文件。这样不同 MCP 客户端可以共享同一能力库；项目�
   - `evolution_decisions`：P1 维护建议/决策及去重键
   - `capability_observations`：P1 可修订观察（适用性、失败模式、环境敏感性等）
 
-没有 `save_jobs`、`search_index`、`audit_events` 或 `cost_observations` 表；版本正文存在数据库中，
-不写 `content/` 文件。`content_hash` 由 `protocol_version`、Manifest 和 `content` 的确定性 JSON
+没有 `save_jobs`、`audit_events` 或 `cost_observations` 表；版本正文存在数据库中，
+不写 `content/` 文件。检索使用普通 SQLite 表 `search_terms`（`(kind, term, version_id)` 唯一键，
+`kind` 取 `token` / `concept` / `ident` / `leaf`）与待索引表 `search_pending`；它们只是候选过滤器，
+当前版本指针、`ready` 状态、命名空间、归档与隔离仍由 `capabilities` / `capability_versions` 决定。
+查重另用附加表 `dedup_keys`（`key_kind`、`key_hash`、`namespace`、`version_id`）和独立
+`dedup_pending`；它们不改变 `user_version`，只读 v8 Store 不要求这些表，因此旧库仍可只读召回。
+旧 v8 首次可写打开时在同一事务内建表、建触发器并全量回填；已有索引的库重开只处理
+`dedup_pending`。已经打开的新版进程在下一次 `toolbox_learn` 的现有写事务里补齐新增待办，
+键和待办删除一起提交；失败整体回滚，可在下一次学习或打开时重试。
+`content_hash` 由 `protocol_version`、Manifest 和 `content` 的确定性 JSON
 （键按字典序、无多余空白）计算 SHA-256，格式为 `sha256:...`。
 
-Schema 使用 `PRAGMA user_version` 迁移，当前为 v7：
+Schema 使用 `PRAGMA user_version` 迁移，当前为 v8：
 
 - v2 增加 `capabilities.namespace`；
 - v3 在版本上记录 `namespace` / `name` 并回填；
@@ -466,6 +569,9 @@ Schema 使用 `PRAGMA user_version` 迁移，当前为 v7：
 - v5 建立 `(namespace, name, content_hash)` 部分唯一索引，只约束 `duplicate_of IS NULL` 的版本；
 - v6 增加证据的版本内容哈希、信号去重键和验证结构；
 - v7 增加可空的版本经验结构 `knowledge_json`，旧内容、哈希和状态保持原样；
+- v8 增加 `search_terms` / `search_pending`，从名称、描述、适用场景、标签、正文、经结构校验的
+  别名与触发词、完整错误码与工具名回填；`capability_versions` 上的 `AFTER INSERT` 触发器把旧进程
+  写入的版本记入 `search_pending`，新版写入在同一事务内建立索引并清掉标记，可写库重开时补索引；
 - 迁移在单个事务内逐条执行；v3 前先做重复身份预检，发现冲突时停在 v2，不留下半迁移 Schema；
 - `migrate-check` 只读报告重复组、版本状态、current 指针和引用计数；有重复时退出码为 2；
 - 普通 CLI / `toolseed-mcp` 启动遇到迁移冲突时输出 `migrate-check` 提示并以非零状态退出；
@@ -552,8 +658,9 @@ python -m toolseed migrate-flatten --data-dir .toolseed \
 - `assess_evidence(...)` / `evidence_validity(...)`：追加证据有效性评估并读取当前投影；
   其中 `assessments` 历史列表按记录顺序（最旧在前）返回，末项即当前投影，`assessed_at` 仅供审计；
 - `expire_version_evidence(...)`：策略/环境变化时显式让某版本证据失效；
-- `maintenance_report()`：维护扫描，返回未评估/失效证据、重复失败和开放诊断；
-- `run_maintenance()`：把维护建议落地为去重的 `evolution_decisions`；
+- `maintenance_report()`：维护扫描，返回四类待处理项、摘要和分页；支持 `namespace`、
+  `category`、`limit`、`offset`、`valid_for_days`、`tool_changes`；
+- `run_maintenance()`：把维护建议落地为去重的 `evolution_decisions`，支持相同筛选参数；
 - `list_evolution_decisions(...)` / `dismiss_evolution_decision(...)`：查看与驳回维护决策；
 - `apply_evolution_decision(...)`：应用可自动执行的维护决策；
 - `diagnose_failure(...)` / `list_failure_diagnoses(...)` / `dismiss_diagnosis(...)`：失败诊断管理；
@@ -576,8 +683,9 @@ python -m toolseed record-verification '{"version_id": "ver_xxx", "content_hash"
 python -m toolseed promote-version '{"version_id": "ver_xxx", "reason": "verified"}'
 python -m toolseed rollback '{"capability_id": "cap_xxx", "version_id": "ver_xxx", "reason": "regression"}'
 python -m toolseed version-report '{"version_id": "ver_xxx"}'
-python -m toolseed maintenance
-python -m toolseed maintenance-run
+python -m toolseed maintenance '{"namespace": "alpha", "category": "duplicate", "limit": 50, "offset": 0}'
+python -m toolseed maintenance '{"valid_for_days": 90, "tool_changes": {"inspect_alpha": {"from": 1, "to": 2}}}'
+python -m toolseed maintenance-run '{"namespace": "alpha", "tool_changes": {"inspect_alpha": {"from": 1, "to": 2}}}'
 python -m toolseed list-decisions '{"status": "proposed"}'
 python -m toolseed dismiss-decision '{"decision_id": "dec_xxx", "resolution": "handled"}'
 python -m toolseed apply-decision '{"decision_id": "dec_xxx", "resolution": "confirmed"}'
@@ -589,6 +697,12 @@ python -m toolseed archive '{"capability_id": "cap_xxx"}'
 python -m toolseed record-outcome '{"capability_id": "cap_xxx", "version_id": "ver_xxx", "invocation_id": "inv_xxx", "outcome": "success", "source_type": "test_runner"}'
 python -m toolseed migrate-check --data-dir .toolseed
 ```
+
+`maintenance` 是只读查看：不会创建数据目录或库、不会迁移 schema、不会消费
+`dedup_pending`。库不存在时返回结构化错误 `LIBRARY_NOT_FOUND`（退出码 2），且不创建目录；
+库版本过旧时返回 `LIBRARY_SCHEMA_OUTDATED`。老库缺少查重索引表时，报告中的
+`duplicate_scan.status` 为 `not_ready`；索引待办未清空时为 `pending`，两者都仍可只读查看。
+需要写决策请显式使用 `maintenance-run`。
 
 ## Adapter
 
@@ -703,7 +817,9 @@ node --test integrations/codex/test/*.test.mjs integrations/dsh/test/*.test.mjs 
 python -m unittest discover -s tests -t . -v
 ```
 
-当前 **442 项**测试（Python 套件收录数；另含宿主打包完整性回归，各轮执行范围见 [修订生效](REVISION-ACTIVATION.md)、[复用后更新](REUSE-UPDATES.md)、[主动召回](PROACTIVE-RECALL.md)、[经验学习](EXPERIENCE-LEARNING.md)、[第一阶段记录](PHASE-ONE.md)、[P1-A 验证说明](P1-A.md)、[管理入口验证](AGENT-INTERFACES.md) 与 [GUI 验证说明](GUI.md)）；MCP 集成测试依赖官方 SDK，未安装时自动 skip。覆盖：
+当前 **547 项**测试纳入 Python 全量运行，其中 **546 项通过、1 项跳过**。Node **212 项全部通过**。Python 套件包含宿主打包完整性回归。MCP 集成测试依赖官方 SDK，本地缺少 SDK 时按条件跳过。各轮执行范围可参阅 [修订生效](REVISION-ACTIVATION.md)、[复用后更新](REUSE-UPDATES.md)、[主动召回](PROACTIVE-RECALL.md)、[经验学习](EXPERIENCE-LEARNING.md)、[第一阶段记录](PHASE-ONE.md)、[P1-A 验证说明](P1-A.md)、[管理入口验证](AGENT-INTERFACES.md) 和 [GUI 验证说明](GUI.md)。
+
+测试覆盖以下行为。
 
 - Candidate/Manifest 契约、字段上限、未知字段拒绝、固定五工具；
 - 随包 Skill 与 Core 契约一致性（Skill 写明的字段上限必须等于 Core 权威常量）、保存被拒后的

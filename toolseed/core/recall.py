@@ -34,14 +34,15 @@ def keywords(text: str) -> set[str]:
     return found
 
 
-def normalize_recall(raw: Any, query: str) -> dict[str, Any] | None:
+def normalize_recall(raw: Any, query: str | list[str]) -> dict[str, Any] | None:
     if raw is None:
         return None
     if not isinstance(raw, dict) or set(raw) - {"phase", "tool_hints", "error_codes"}:
         raise CandidateError(INVALID_ARGUMENT, "context.recall must contain phase, tool_hints and/or error_codes")
     if raw.get("phase") not in ("task", "error", "tools"):
         raise CandidateError(INVALID_ARGUMENT, "context.recall.phase must be task, error or tools")
-    if len(query) > 600:
+    questions = [query] if isinstance(query, str) else query
+    if any(len(item) > 600 for item in questions):
         raise CandidateError(INVALID_ARGUMENT, "automatic recall query exceeds 600 characters")
     return {"phase": raw["phase"],
             "tool_hints": _string_list(raw.get("tool_hints", []), "recall.tool_hints", 8, 160),

@@ -52,9 +52,10 @@ class Inspector:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA query_only = ON")
             db.execute("BEGIN")
-            if db.execute("PRAGMA user_version").fetchone()[0] not in (6, 7):
+            version = int(db.execute("PRAGMA user_version").fetchone()[0])
+            if version not in (6, 7, 8):
                 raise InspectionError(
-                    "SCHEMA_UNSUPPORTED", "此面板支持 Schema v6/v7。请通过对应版本的 Core 管理迁移；GUI 不迁移。"
+                    "SCHEMA_UNSUPPORTED", "此面板支持 Schema v6/v7/v8。请通过对应版本的 Core 管理迁移；GUI 不迁移。"
                 )
             yield db
         except (sqlite3.Error, OSError) as exc:
@@ -105,8 +106,9 @@ class Inspector:
             "AND e.source_type IN ('test_runner','external_system','human'))"
         ).fetchone()[0]
         health = db.execute("PRAGMA quick_check(1)").fetchone()[0]
+        schema = int(db.execute("PRAGMA user_version").fetchone()[0])
         return {
-            "database": {"state": "ok" if health == "ok" else "damaged", "schema": 6,
+            "database": {"state": "ok" if health == "ok" else "damaged", "schema": schema,
                          "data_dir": str(self.root), "read_only": True},
             "counts": counts, "version_statuses": statuses, "event_counts": events,
             "task_signals": outcomes,

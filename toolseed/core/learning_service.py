@@ -6,6 +6,7 @@ import json
 import sqlite3
 from typing import Any
 
+from . import dedup_index
 from .candidates import CandidateService
 from .errors import (
     CAPABILITY_ARCHIVED,
@@ -30,12 +31,14 @@ from .manifest import (
     CandidateError,
     canonical,
     contains_secret,
+    content_hash,
 )
 from .registry import STATUS_QUARANTINED, Registry
 from .reuse import amended_candidate, normalize_reuse
 from .service_support import (
     _CandidateRejected,
     accepted,
+    context_namespace,
 )
 from .storage import Store
 
@@ -64,8 +67,19 @@ class LearningService:
                 return error_response(
                     POLICY_BLOCKED, "context appears to contain a credential or secret"
                 )
+            duplicate_policy = (context or {}).get("duplicate_policy", "review")
             with self.store.transaction(immediate=True):
+                # A process that was already open when an older writer inserted
+                # a version has a pending dedup row but no keys. Drain it in this
+                # same write transaction so key writes and pending deletes commit
+                # together before the duplicate lookup.
+                dedup_index.reconcile_pending(self.store.db)
                 if isinstance(experience, dict) and "reuse" in experience:
+                    if duplicate_policy not in ("review", "allow_distinct"):
+                        return error_response(
+                            INVALID_ARGUMENT,
+                            "context.duplicate_policy must be review or allow_distinct",
+                        )
                     return self._learn_from_reuse(experience, context, origin)
                 target = (
                     experience.get("target_capability_id") if isinstance(experience, dict) else None
@@ -74,8 +88,79 @@ class LearningService:
                 candidate, observation, structure = prepare_experience(
                     experience, target_name=cap["name"] if cap else None
                 )
+                namespace = (
+                    context_namespace(context)
+                    if target is None
+                    else cap["namespace"] if cap else ""
+                )
+                try:
+                    candidate, structure, verdict, reasons = self.candidates.check_candidate(
+                        candidate, structure
+                    )
+                except CandidateError as exc:
+                    return error_response(exc.code, exc.message)
+                except ValueError:
+                    return error_response(CONTRACT_VIOLATION, "invalid experience structure")
+                if verdict == "blocked":
+                    return error_response(POLICY_BLOCKED, reasons[0])
+                if duplicate_policy not in ("review", "allow_distinct"):
+                    return error_response(
+                        INVALID_ARGUMENT,
+                        "context.duplicate_policy must be review or allow_distinct",
+                    )
+                candidate_ids: set[str] = set()
+                if target is None:
+                    digest = content_hash(
+                        candidate["protocol_version"],
+                        candidate["manifest"],
+                        candidate["content"],
+                    )
+                    exact_capability, _ = self.registry.find_by_identity(
+                        namespace, candidate["manifest"]["name"], digest
+                    )
+                    if exact_capability is None:
+                        candidate_ids = self.candidates.candidate_ids_for_dedup(
+                            candidate["manifest"],
+                            candidate["content"],
+                            structure,
+                            namespace,
+                        )
+                        if duplicate_policy == "review":
+                            duplicates = self.candidates.high_confidence_duplicates(
+                                candidate["manifest"],
+                                candidate["content"],
+                                structure,
+                                namespace,
+                                candidate_ids=candidate_ids,
+                            )
+                            if duplicates:
+                                return {
+                                    "status": "needs_review",
+                                    "learning_action": "possible_duplicate",
+                                    "possible_duplicates": duplicates,
+                                    "observation_source": "agent",
+                                    "task_outcome": "unknown",
+                                }
+                else:
+                    candidate_ids = self.candidates.candidate_ids_for_dedup(
+                        candidate["manifest"],
+                        candidate["content"],
+                        structure,
+                        namespace,
+                    )
+                hint_pairs = self.candidates.hint_candidates(
+                    candidate["manifest"],
+                    candidate["content"],
+                    structure,
+                    namespace,
+                    candidate_ids=candidate_ids,
+                )
                 result = self.candidates.save_in_transaction(
-                    candidate, observation["reuse_reason"], context, knowledge=structure
+                    candidate,
+                    observation["reuse_reason"],
+                    context,
+                    knowledge=structure,
+                    hint_pairs=hint_pairs,
                 )
                 if result.get("status") != "accepted":
                     raise _CandidateRejected(result)
@@ -217,8 +302,19 @@ class LearningService:
             structure = version_structure(base)
             if structure is not None and candidate["content"] != base["content"]:
                 structure["addenda"].append(candidate["content"][len(base["content"]) + 2 :])
+            candidate_ids = self.candidates.candidate_ids_for_dedup(
+                candidate["manifest"], candidate["content"], structure, cap["namespace"]
+            )
+            hint_pairs = self.candidates.hint_candidates(
+                candidate["manifest"],
+                candidate["content"],
+                structure,
+                cap["namespace"],
+                candidate_ids=candidate_ids,
+            )
             result = self.candidates.save_in_transaction(
-                candidate, data["reuse_reason"], context, knowledge=structure
+                candidate, data["reuse_reason"], context, knowledge=structure,
+                hint_pairs=hint_pairs,
             )
             if result.get("status") != "accepted":
                 raise _CandidateRejected(result)

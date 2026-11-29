@@ -52,7 +52,8 @@ class RecallTest(CoreTest):
 
     def test_only_two_candidates_are_returned(self):
         for i in range(4):
-            self.core.toolbox_learn(experience(name=f"sprite-export-{i}"))
+            self.core.toolbox_learn(experience(name=f"sprite-export-{i}"),
+                                    {"duplicate_policy": "allow_distinct"})
         self.assertEqual(len(self.recall("sprite alpha export")["results"]), 2)
 
     def test_recall_preserves_namespace_environment_and_lifecycle_gates(self):

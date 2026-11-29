@@ -3,11 +3,27 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .storage import MIGRATIONS, _statements, default_data_dir
+from .storage import MIGRATIONS, PENDING_TRIGGER, _statements, default_data_dir
+
+
+def _apply_upgrade(db: sqlite3.Connection, schema: int, versions: Iterable[int]) -> None:
+    """Execute every missing script in order, including the v8 index backfill."""
+    from .index import backfill, ensure_knowledge_column
+
+    for version in versions:
+        if version <= schema or version not in MIGRATIONS:
+            continue
+        for statement in _statements(MIGRATIONS[version]):
+            db.execute(statement)
+        if version == 8:
+            db.execute(PENDING_TRIGGER)
+            ensure_knowledge_column(db)
+            backfill(db)
 
 
 def _table_exists(db: sqlite3.Connection, table: str) -> bool:
@@ -373,12 +389,7 @@ def flatten_merge_graph(
                             f"merged into {canonical_capability}",
                         ),
                     )
-            for statement in _statements(MIGRATIONS[5]):
-                if schema < 5:
-                    db.execute(statement)
-            for statement in _statements(MIGRATIONS[6]):
-                if schema < 6:
-                    db.execute(statement)
+            _apply_upgrade(db, schema, range(5, max(MIGRATIONS) + 1))
             db.execute(f"PRAGMA user_version = {max(MIGRATIONS)}")
             db.commit()
         except BaseException:
@@ -698,10 +709,7 @@ def repair_duplicate_identities(
 
         db.execute("BEGIN IMMEDIATE")
         try:
-            for version in (3, 4):
-                if schema < version:
-                    for statement in _statements(MIGRATIONS[version]):
-                        db.execute(statement)
+            _apply_upgrade(db, schema, (3, 4))
             for capability_id, canonical_capability in archive_map.items():
                 capability = db.execute(
                     "SELECT archived_at FROM capabilities WHERE capability_id = ?",
@@ -749,12 +757,7 @@ def repair_duplicate_identities(
                         ),
                     )
                     merged.append(item)
-            for statement in _statements(MIGRATIONS[5]):
-                if schema < 5:
-                    db.execute(statement)
-            for statement in _statements(MIGRATIONS[6]):
-                if schema < 6:
-                    db.execute(statement)
+            _apply_upgrade(db, schema, range(5, max(MIGRATIONS) + 1))
             db.execute(f"PRAGMA user_version = {max(MIGRATIONS)}")
             db.commit()
         except BaseException:

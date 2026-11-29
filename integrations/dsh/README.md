@@ -21,6 +21,32 @@ search disables further automatic recall for that turn. Optional `recallNamespac
 adds the named workspace scope to the global library; it is not a data directory.
 See [proactive recall](../../docs/PROACTIVE-RECALL.md) for matching and limitations.
 
+## Host catalog (skills and tools)
+
+One recall can return capability-library procedures plus host Skill and tool
+summaries. The tool catalog is built per request from `ctx.tools.schemas(agent)`:
+only tools the asking Agent can actually see, excluding ToolSeed's own tools. A
+tool visible only to another Agent never enters the candidate list. Names and
+short descriptions only; parameter schemas, file paths and Skill bodies are not
+sent to the model.
+
+DSH does not expose a verifiable Skill catalog source in this version. Set the
+optional `skillCatalog` plugin setting to a local JSON file with the same bounded
+summary format used by the Codex adapter (`{version, entries:[{kind,id,name,
+description}]}`) to enable Skill candidates; otherwise that source is reported as
+`not_configured`. Missing, unreadable or malformed files degrade to
+procedure-only recall instead of failing the turn. Skill/tool cards are marked as
+requiring host verification and never grant permission to load or call anything.
+
+Each query takes one `ctx.tools.schemas(agent)` snapshot and uses it both for the
+outgoing catalog and for validating returned cards. A tool visible only to
+another Agent is neither sent nor injected if a service returns it anyway; a
+configured catalog cannot widen this Agent's tool scope. Tool entries keep a slot
+when Skill summaries reach the 64-entry cap.
+
+The shared search limits still apply: at most two cards per automatic recall and
+three searches per turn.
+
 ## Experience learning
 
 `learning: true` (default) adds a bounded cue in an already admitted Agent step
@@ -183,7 +209,7 @@ are rejected. Error responses do not return subprocess stderr.
 The settings UI performs no Store initialization, database migration, capability execution or management
 mutation. Lifecycle restrictions on procedure content match the existing Inspector.
 Evidence gaps remain unknown; a delivery or failed tool invocation is not a task
-success/failure. The current Core schema is v7. Empty/missing/old/corrupt databases are explained
+success/failure. The current Core schema is v8. Empty/missing/old/corrupt databases are explained
 without automatically creating or repairing them.
 
 ## Verify

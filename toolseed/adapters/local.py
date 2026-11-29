@@ -40,7 +40,9 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "toolbox_run",
-        "description": "Deliver the guidance of a ready procedure capability.",
+        "description": "Deliver the guidance of a ready procedure capability. Default "
+        "result.content is one complete method body; options.view='structured' returns "
+        "result.experience (plain text falls back to text), and 'legacy' returns both.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -58,7 +60,13 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "toolbox_learn",
-        "description": "Keep worthwhile methods, failure lessons or tool recipes. After reuse, bind observations to toolbox_run invocation/version/hash and optionally propose an additive amendment to the original capability. Agent claims are not independent verification; revisions need promotion.",
+        "description": "Keep worthwhile methods, failure lessons or tool recipes. Learn "
+        "checks duplicates before writing: exact duplicates append observations, while a "
+        "high-confidence possible duplicate returns needs_review and writes nothing; "
+        "context.duplicate_policy='allow_distinct' explicitly keeps a separate entry. After "
+        "reuse, bind observations to toolbox_run invocation/version/hash and optionally "
+        "propose an additive amendment. Agent claims are not independent verification; "
+        "revisions need promotion.",
         "input_schema": {"type": "object", "required": ["experience"], "properties": {
             "experience": EXPERIENCE_SCHEMA, "context": {"type": "object"},
         }},

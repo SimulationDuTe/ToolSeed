@@ -94,7 +94,7 @@ class UpdateRuntimeTest(unittest.TestCase):
             db.execute('CREATE TABLE capability_versions(version_id TEXT, content TEXT)')
             db.execute("INSERT INTO capability_versions VALUES ('existing', 'preserve this')")
             db.execute('PRAGMA user_version=6')
-        result = backup_and_check_database(Path(sys.executable), data, self.root / 'backup', 7)
+        result = backup_and_check_database(Path(sys.executable), data, self.root / 'backup', 8)
         self.assertTrue(result['migration_needed'])
         with closing(sqlite3.connect(database)) as db:
             self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 6)
@@ -102,7 +102,7 @@ class UpdateRuntimeTest(unittest.TestCase):
             self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 6)
         migrate(Path(sys.executable), data)
         with closing(sqlite3.connect(database)) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 7)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 8)
             self.assertEqual(db.execute('SELECT * FROM capability_versions').fetchone(), ('existing', 'preserve this', None))
 
     def test_newer_database_is_not_downgraded_and_missing_database_is_not_created(self):
@@ -111,7 +111,7 @@ class UpdateRuntimeTest(unittest.TestCase):
         with closing(sqlite3.connect(data / 'toolseed.sqlite3')) as db, db:
             db.execute('PRAGMA user_version=99')
         with self.assertRaisesRegex(HostInstallError, '拒绝降级'):
-            backup_and_check_database(Path(sys.executable), data, self.root / 'backup', 7)
+            backup_and_check_database(Path(sys.executable), data, self.root / 'backup', 8)
         missing = self.root / 'missing'
         result = backup_and_check_database(Path(sys.executable), missing, self.root / 'missing-backup', 7)
         self.assertEqual(result['state'], 'uninitialized')

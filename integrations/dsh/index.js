@@ -9,7 +9,7 @@ export const inject = ['connection'];
 export const Config = z.object({python:z.string().default('python'),dataDir:z.string().default(''),
   opportunities:z.boolean().default(true),mcpServer:z.string().default('toolseed'),
   opportunityDiagnostics:z.boolean().default(false),learning:z.boolean().default(true),
-  recall:z.boolean().default(true),recallNamespace:z.string().default(''),
+  recall:z.boolean().default(true),recallNamespace:z.string().default(''),skillCatalog:z.string().default(''),
   revisionValidation:z.boolean().default(true)});
 export function apply(ctx, config) {
   const lifetime=new AbortController();

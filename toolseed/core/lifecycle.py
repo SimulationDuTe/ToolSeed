@@ -409,42 +409,50 @@ class LifecycleService:
             return error_response(INVALID_ARGUMENT, "rollback reason must be a non-empty string")
         if evidence_ref is not None and not isinstance(evidence_ref, str):
             return error_response(INVALID_ARGUMENT, "evidence_ref must be a string")
-        capability = self.registry.get_capability(capability_id)
-        if capability is None:
-            return error_response(CAPABILITY_NOT_FOUND, "no capability matches that id")
-        if capability["archived_at"]:
-            return error_response(
-                CAPABILITY_ARCHIVED, "archived capabilities cannot be rolled back"
-            )
-        if capability["quarantined_at"]:
-            return error_response(
-                CAPABILITY_QUARANTINED, "release the capability quarantine before rollback"
-            )
-        version = self.registry.get_version(version_id)
-        if version is None or version["capability_id"] != capability_id:
-            return error_response(INVALID_ARGUMENT, "version_id does not belong to that capability")
-        if version["status"] != STATUS_READY:
-            return error_response(CAPABILITY_NOT_READY, "rollback target is not ready")
-        previous_id = capability["current_version_id"]
-        if previous_id is None:
-            return error_response(CAPABILITY_NOT_READY, "capability has no current version")
-        if previous_id == version_id:
-            return {
-                "ok": True,
-                "capability_id": capability_id,
-                "version_id": version_id,
-                "rolled_back": False,
-                "note": "version is already current",
-            }
-        previous = self.registry.get_version(previous_id)
-        if previous is None or int(version["version_number"]) >= int(previous["version_number"]):
-            return error_response(INVALID_ARGUMENT, "rollback target must be an older version")
-
         summary = f"rollback: {reason.strip()[:200]}"
         if evidence_ref and evidence_ref.strip():
             summary += f" | evidence: {evidence_ref.strip()[:200]}"
         try:
-            with self.store.transaction():
+            # Re-read the pointer and target under the writer lock. The state that
+            # justified a review may have changed since the report was produced.
+            with self.store.transaction(immediate=True):
+                capability = self.registry.get_capability(capability_id)
+                if capability is None:
+                    return error_response(CAPABILITY_NOT_FOUND, "no capability matches that id")
+                if capability["archived_at"]:
+                    return error_response(
+                        CAPABILITY_ARCHIVED, "archived capabilities cannot be rolled back"
+                    )
+                if capability["quarantined_at"]:
+                    return error_response(
+                        CAPABILITY_QUARANTINED,
+                        "release the capability quarantine before rollback",
+                    )
+                version = self.registry.get_version(version_id)
+                if version is None or version["capability_id"] != capability_id:
+                    return error_response(
+                        INVALID_ARGUMENT, "version_id does not belong to that capability"
+                    )
+                if version["status"] != STATUS_READY:
+                    return error_response(CAPABILITY_NOT_READY, "rollback target is not ready")
+                previous_id = capability["current_version_id"]
+                if previous_id is None:
+                    return error_response(CAPABILITY_NOT_READY, "capability has no current version")
+                if previous_id == version_id:
+                    return {
+                        "ok": True,
+                        "capability_id": capability_id,
+                        "version_id": version_id,
+                        "rolled_back": False,
+                        "note": "version is already current",
+                    }
+                previous = self.registry.get_version(previous_id)
+                if previous is None or int(version["version_number"]) >= int(
+                    previous["version_number"]
+                ):
+                    return error_response(
+                        INVALID_ARGUMENT, "rollback target must be an older version"
+                    )
                 self.registry.set_current_version(capability_id, version_id)
                 self.evidence.record(
                     EVENT_VERSION_ROLLED_BACK,
@@ -465,11 +473,11 @@ class LifecycleService:
     def archive(self, capability_id: Any, reason: str = "manual archive") -> dict[str, Any]:
         if not isinstance(capability_id, str):
             return error_response(INVALID_ARGUMENT, "capability_id must be a string")
-        capability = self.registry.get_capability(capability_id)
-        if capability is None:
-            return error_response(CAPABILITY_NOT_FOUND, "no capability matches that id")
         try:
-            with self.store.transaction():
+            with self.store.transaction(immediate=True):
+                capability = self.registry.get_capability(capability_id)
+                if capability is None:
+                    return error_response(CAPABILITY_NOT_FOUND, "no capability matches that id")
                 self.registry.archive(capability_id)
                 observations_invalidated = self.evidence.invalidate_observations_for_capability(
                     capability_id, "capability_archived"

@@ -77,7 +77,8 @@ ToolSeed 已是可供真实 Agent 工作使用的 **Alpha**：五个公共工具
 | DSH Desktop 0.2.1-rc.2 原生 ToolSeed 插件设置页 | 官方 settings.section、宿主 IPC 查询；同文档原生控件与主题令牌；“已入库能力”/“活动”两页，详情含验证、历史及高级信息；隔离同版 DSH 验证外观同步 |
 | 可选独立 Web GUI | 复用两页及详情展示、固定 loopback、HTTP 安全测试；沿用 [GUI.md](GUI.md) 的证据边界 |
 
-本地回归：442 项测试（Python 当前套件收录数，含宿主打包完整性回归；本轮见 [后三项修复](LAST-THREE-FIXES.md)，此前增量见 [修订生效](REVISION-ACTIVATION.md)、[复用后更新](REUSE-UPDATES.md)、[主动召回](PROACTIVE-RECALL.md)、[经验学习](EXPERIENCE-LEARNING.md) 与 [PHASE-ONE.md](PHASE-ONE.md)）。此前基线的 252 项测试已通过
+本地回归：547 项测试纳入 Python 全量运行，其中 546 项通过、1 项跳过。Node 212 项全部通过。Python 套件包含宿主打包完整性回归。
+此前各轮验证见 [后三项修复](LAST-THREE-FIXES.md)、[修订生效](REVISION-ACTIVATION.md)、[复用后更新](REUSE-UPDATES.md)、[主动召回](PROACTIVE-RECALL.md)、[经验学习](EXPERIENCE-LEARNING.md) 和 [PHASE-ONE.md](PHASE-ONE.md)。此前基线的 252 项测试已通过
 （2 项按条件跳过）；GUI 开发仅执行相关定向测试，见 [GUI 验证说明](GUI.md)。
 具体范围见 [使用参考的测试章节](REFERENCE.md#测试)。
 DSH 插件现有 11 项 Node 定向测试。本轮 UI 简化运行 26 项 GUI/管理 Python 测试及 4 项文档契约测试。
