@@ -5,6 +5,8 @@
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
+<video src="https://raw.githubusercontent.com/SimulationDuTe/ToolSeed/main/docs/toolseed-tutorial-30s-vertical-1080x1920-60fps-v2.mp4" width="360" controls poster="https://raw.githubusercontent.com/SimulationDuTe/ToolSeed/main/docs/screenshots/toolseed-capabilities.png"></video>
+
 > Turn agent experience into reusable capabilities — distill procedures, recall them when relevant, apply, and feed results back. Local MCP server for Codex / DSH.
 
 ToolSeed lets your coding agent remember how it solved something once, and reuse that method next time — instead of rediscovering the same fix from scratch. When the agent finishes a task, it distills the working procedure (when it applies, what to watch out for, how to verify it) into a local capability library. On a later task, the agent recalls the matching procedure, applies it, and feeds the outcome back into the same capability. It ships as a local MCP server for Codex and DSH, with all data stored in a local SQLite library.
