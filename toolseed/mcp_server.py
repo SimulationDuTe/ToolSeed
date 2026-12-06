@@ -7,6 +7,7 @@ only a transport adapter.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import threading
 from typing import Annotated, Any
@@ -25,8 +26,10 @@ else:
 
 from .core.api import ToolSeed
 from .core.discovery import load_catalog_file, normalize_discovery
+from .core.errors import POLICY_BLOCKED, error_response
 from .core.learning import EXPERIENCE_SCHEMA
 from .core.manifest import CandidateError
+from .core.service_support import context_namespace
 from .core.storage import MigrationConflict
 
 _CORE: ToolSeed | None = None
@@ -44,13 +47,28 @@ def get_core() -> ToolSeed:
 def create_server(core: ToolSeed | None = None,
                   catalog: list[dict[str, Any]] | None = None,
                   catalog_unavailable: bool = False,
-                  catalog_configured: bool = False) -> Any:
+                  catalog_configured: bool = False,
+                  *, namespace: str = "") -> Any:
     if _MCPServer is None:
         raise RuntimeError(
             'official MCP SDK is not installed; run: pip install "mcp[cli]"'
         ) from _MCP_IMPORT_ERROR
     server = _MCPServer("ToolSeed")
     lock = threading.Lock()
+    namespace = namespace.strip()
+
+    def scoped(context: dict[str, Any] | None) -> dict[str, Any] | None:
+        explicit = (context or {}).get("namespace")
+        if namespace and not (isinstance(explicit, str) and explicit.strip()):
+            return {**(context or {}), "namespace": namespace}
+        return context
+
+    def shared_creation_error(context: dict[str, Any] | None) -> dict[str, Any] | None:
+        if namespace not in ("", "global") and context_namespace(context) == "global":
+            return error_response(
+                POLICY_BLOCKED, "A maintainer can publish a reviewed global capability via the local CLI"
+            )
+        return None
 
     def call(method: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
         target = core if core is not None else get_core()
@@ -80,6 +98,7 @@ def create_server(core: ToolSeed | None = None,
         returns at most two strong lexical matches with recall_match reasons;
         it does not establish applicability or execute the returned methods.
         """
+        context = scoped(context)
         effective = context
         host_catalog_kinds: list[str] | None = None
         unified = isinstance(query, list) or (isinstance(context, dict) and "discovery" in context)
@@ -157,7 +176,14 @@ def create_server(core: ToolSeed | None = None,
         Full targeted revisions require target_capability_id plus base_version_id
         and base_content_hash from the full method read. A changed base is rejected;
         read the current method and reconcile rather than relabeling an old draft.
+        A configured project is the default for new saves. Shared creation from
+        a project-scoped server goes through maintainer review and the local CLI.
         """
+        context = scoped(context)
+        if candidate.get("target_capability_id") is None:
+            blocked = shared_creation_error(context)
+            if blocked is not None:
+                return blocked
         return call(ToolSeed.toolbox_save, candidate, intent, context)
 
     @server.tool()
@@ -168,12 +194,16 @@ def create_server(core: ToolSeed | None = None,
     ) -> dict[str, Any]:
         """Deliver the guidance of a ready procedure capability.
 
+        Use the same project scope as the search in options.namespace. By ID
+        or name, delivery uses the selected project and global. The configured
+        project is the default when present; otherwise the default is global.
+
         By default returns one complete method body in result.content. Set
         options.view='structured' for result.experience (plain text falls back to
         text), or options.view='legacy' for both fields. Each view keeps the same
         delivery IDs and guidance_delivered/task_outcome=unknown semantics.
         """
-        return call(ToolSeed.toolbox_run, capability, args, options)
+        return call(ToolSeed.toolbox_run, capability, args, scoped(options))
 
     @server.tool()
     def toolbox_stats() -> dict[str, Any]:
@@ -209,7 +239,14 @@ def create_server(core: ToolSeed | None = None,
         was actually used or why not). Optional amendment adds guidance/checks/
         not_for to that exact current version as a candidate. Without amendment,
         this appends observations only, preserving the method and capability ID.
+        A configured project is the default for new learning. Suggest shared
+        publication to the maintainer, who can review it and use the local CLI.
         """
+        context = scoped(context)
+        if "reuse" not in experience and experience.get("target_capability_id") is None:
+            blocked = shared_creation_error(context)
+            if blocked is not None:
+                return blocked
         return call(ToolSeed.toolbox_learn, experience, context)
 
     return server
@@ -229,6 +266,10 @@ def main() -> None:
         default=None,
         help="host-configured JSON summary of visible skills/tools for discovery search; "
              "missing files are treated as not configured",
+    )
+    parser.add_argument(
+        "--namespace", default=os.environ.get("TOOLSEED_NAMESPACE", ""),
+        help="default project namespace for search, delivery and learning (or TOOLSEED_NAMESPACE)",
     )
     args = parser.parse_args()
     if args.probe:
@@ -265,7 +306,8 @@ def main() -> None:
         )
         raise SystemExit(1) from exc
     try:
-        create_server(core, catalog, catalog_unavailable, bool(args.catalog)).run()
+        create_server(core, catalog, catalog_unavailable, bool(args.catalog),
+                      namespace=args.namespace).run()
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1) from exc

@@ -54,12 +54,15 @@ class DeliveryService:
         return result
 
     def toolbox_run(self, capability: Any, args: Any = None, options: Any = None) -> dict[str, Any]:
-        result = self._deliver_procedure(capability, args, options)
-        self.record_tool_failure("toolbox_run", result, capability)
+        namespaces = namespace_scope(
+            context_namespace(options if isinstance(options, dict) else None)
+        )
+        result = self._deliver_procedure(capability, args, options, namespaces=namespaces)
+        self.record_tool_failure("toolbox_run", result, capability, namespaces=namespaces)
         return result
 
     def _deliver_procedure(
-        self, capability: Any, args: Any = None, options: Any = None
+        self, capability: Any, args: Any, options: Any, *, namespaces: tuple[str, ...]
     ) -> dict[str, Any]:
         if args is not None and not isinstance(args, dict):
             return error_response(INVALID_ARGUMENT, "args must be an object")
@@ -72,7 +75,6 @@ class DeliveryService:
                 INVALID_ARGUMENT, "options.view must be text, structured or legacy"
             )
 
-        namespaces = namespace_scope(context_namespace(options))
         row, code = self.registry.resolve(capability, namespaces)
         if code is not None:
             return error_response(code, resolve_message(code))
@@ -220,7 +222,10 @@ class DeliveryService:
             },
         }
 
-    def record_tool_failure(self, tool: str, result: dict[str, Any], target: Any = None) -> None:
+    def record_tool_failure(
+        self, tool: str, result: dict[str, Any], target: Any = None,
+        *, namespaces: tuple[str, ...] | None = None,
+    ) -> None:
         """Best-effort audit of returned failures; never persist request text or arguments.
 
         A tool failure is not a task outcome. Storage outages may prevent this audit
@@ -230,7 +235,10 @@ class DeliveryService:
         if not isinstance(error, dict):
             return
         try:
-            capability = self.registry.get_capability(target) if isinstance(target, str) else None
+            capability = (
+                self.registry.get_capability(target, namespaces=namespaces)
+                if isinstance(target, str) else None
+            )
             self.evidence.record(
                 EVENT_TOOL_FAILED,
                 capability_id=capability["capability_id"] if capability is not None else None,

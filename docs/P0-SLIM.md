@@ -72,6 +72,7 @@ P0 采用单进程本地 Core + 一个 Harness Adapter + 一个本地持久化�
 
 - `query` 为非空任务描述、目标或问题。
 - `context` 可提供已知环境/适用条件；没有的数据必须保持未知，不得猜测。
+- `context.namespace` 选择当前项目，可见该项目和 `global`；未选择项目时只可见 `global`。直接按 ID 查询也使用该范围。
 - 先过滤非 `ready` 版本、已退役/整体隔离的能力与明确不适用条件，再按名称、标签、描述和内容关键词进行本地检索；P0 不调用 LLM。
 - 默认返回 1–3 条，最多 5 条；结果不足时可返回空数组。
 - 每条结果包含 ID、名称、短描述、适用/不适用摘要、版本号、内容哈希和简短内容摘要，并返回 `applicability`、`applicability_check` 与 `verification_summary`；不返回全量历史或不相关源码。
@@ -170,6 +171,7 @@ P0 采用单进程本地 Core + 一个 Harness Adapter + 一个本地持久化�
 P0 中，`toolbox_run` **只交付 procedure 指引，不执行代码、不调用 Shell、不自动执行指引中的步骤**。
 
 - 解析稳定 `capability_id`；含糊名称不得猜测。
+- 按 ID 和按名称交付都使用与搜索相同的项目可见范围，调用方通过 `options.namespace` 沿用检索范围。
 - 只交付能力未退役/整体隔离时该能力的当前 `ready` 版本；旧结果或直接 ID 不得绕过当前状态检查。
 - 返回 `mode=agent_guided`、`execution_status=guidance_delivered`、能力/版本/调用 ID 与 Procedure 正文。
 - `options` 可传与 search context 相同的环境字段；交付重新检查条件，已知冲突返回

@@ -18,7 +18,9 @@ Search passes the Agent scope, host permission pipeline and cancellation signal.
 There are at most three searches per turn, a 1.5-second timeout, query and version
 deduplication, and no injected message for empty/weak matches. A failed/timed-out
 search disables further automatic recall for that turn. Optional `recallNamespace`
-adds the named workspace scope to the global library; it is not a data directory.
+selects a project alongside `global`. When omitted, the hook uses
+`TOOLSEED_NAMESPACE` if it is set. Give the MCP process the same project to align
+recall with the default scope for new learning.
 See [proactive recall](../../docs/PROACTIVE-RECALL.md) for matching and limitations.
 
 ## Host catalog (skills and tools)

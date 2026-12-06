@@ -74,7 +74,9 @@ class MaintenanceStep6Test(CoreTest):
         self.core.expire_version_evidence(primary["version_id"], "fixture_runtime_changed")
 
         for index in range(2):
-            delivered = self.core.toolbox_run(primary["capability_id"])
+            delivered = self.core.toolbox_run(
+                primary["capability_id"], options={"namespace": primary["namespace"]}
+            )
             self.assertTrue(delivered["ok"], delivered)
             self.core.record_task_outcome(
                 capability_id=primary["capability_id"],
@@ -218,7 +220,9 @@ class MaintenanceStep6Test(CoreTest):
         )
 
         # A new independent failure is a new trigger fact for the same version.
-        delivered = self.core.toolbox_run(primary["capability_id"])
+        delivered = self.core.toolbox_run(
+            primary["capability_id"], options={"namespace": primary["namespace"]}
+        )
         self.core.record_task_outcome(
             capability_id=primary["capability_id"],
             version_id=primary["version_id"],
@@ -240,7 +244,9 @@ class MaintenanceStep6Test(CoreTest):
                 "timeout", {"namespace": "alpha"}
             )["results"]
         ))
-        denied = self.core.toolbox_run(duplicate["capability_id"])
+        denied = self.core.toolbox_run(
+            duplicate["capability_id"], options={"namespace": duplicate["namespace"]}
+        )
         self.assertEqual(denied["error"]["code"], "CAPABILITY_ARCHIVED")
         audit = self.core.store.db.execute(
             "SELECT summary FROM evidence_events WHERE event_type = 'capability_archived' "
@@ -273,7 +279,10 @@ class MaintenanceStep6Test(CoreTest):
             rollback_base["capability_id"], rollback_base["version_id"], "restore step6 baseline"
         )
         self.assertTrue(rolled["rolled_back"], rolled)
-        self.assertEqual(self.core.toolbox_run(rollback_base["capability_id"])["version"], 1)
+        delivered = self.core.toolbox_run(
+            rollback_base["capability_id"], options={"namespace": rollback_base["namespace"]}
+        )
+        self.assertEqual(delivered["version"], 1)
         search = self.core.toolbox_search(
             "rollback_lifecycle", {"namespace": "alpha"}
         )["results"]
@@ -641,7 +650,9 @@ class MaintenanceStep6Test(CoreTest):
         self.core.dismiss_evolution_decision(diagnosis["decision_id"], "same task")
 
         # Another event for the same task is not a new independent failure.
-        delivered = self.core.toolbox_run(primary["capability_id"])
+        delivered = self.core.toolbox_run(
+            primary["capability_id"], options={"namespace": primary["namespace"]}
+        )
         self.core.record_task_outcome(
             capability_id=primary["capability_id"],
             version_id=primary["version_id"],
@@ -657,7 +668,9 @@ class MaintenanceStep6Test(CoreTest):
         self.assertEqual(same["report"]["repeated_failures"][0]["failures"], 2)
 
         # A third distinct task is a new trigger and may be proposed again.
-        delivered = self.core.toolbox_run(primary["capability_id"])
+        delivered = self.core.toolbox_run(
+            primary["capability_id"], options={"namespace": primary["namespace"]}
+        )
         self.core.record_task_outcome(
             capability_id=primary["capability_id"],
             version_id=primary["version_id"],

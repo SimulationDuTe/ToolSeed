@@ -47,10 +47,15 @@ class Registry:
             )
         return capability_id
 
-    def get_capability(self, capability_id: str) -> sqlite3.Row | None:
-        return self.store.db.execute(
+    def get_capability(
+        self, capability_id: str, *, namespaces: tuple[str, ...] | None = None
+    ) -> sqlite3.Row | None:
+        row = self.store.db.execute(
             "SELECT * FROM capabilities WHERE capability_id = ?", (capability_id,)
         ).fetchone()
+        if row is not None and namespaces is not None and row["namespace"] not in namespaces:
+            return None
+        return row
 
     def find_by_name(
         self,
@@ -74,7 +79,7 @@ class Registry:
         """Resolve a capability id or an unambiguous name."""
         if not isinstance(reference, str) or not reference.strip():
             return None, INVALID_ARGUMENT
-        row = self.get_capability(reference)
+        row = self.get_capability(reference, namespaces=namespaces)
         if row is not None:
             return row, None
         matches = self.find_by_name(reference, namespaces)

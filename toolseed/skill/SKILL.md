@@ -76,6 +76,9 @@ Read the full procedure, recheck preconditions and safely apply relevant steps
 with host tools; delivery alone is not adoption.
 Pass known environment fields in `options` to recheck applicability. A known
 conflict is rejected; do not omit known conflicts merely to obtain delivery.
+Use the search's project scope in `options.namespace` when you read by ID or
+name. A project configured by the host is the default; if neither source
+supplies a project, delivery looks in `global` only.
 Default `options.view=text` returns one complete method body in
 `result.content`. Use `options.view=structured` only when typed fields are
 needed (`result.experience`; plain text falls back to `text` and says so).
@@ -106,6 +109,11 @@ reusable method; reuse equivalent search results already in this task.
 Prefer the smallest method that prevents a future mistake or saves concrete work.
 Do not save raw transcripts, hidden reasoning, generic advice, or an untested
 workaround as a working solution. No extra model round is needed to skip.
+
+Save new methods in the current project. Use `context.namespace` when the
+project is known, or let the configured host default apply. If other projects
+could benefit, tell the maintainer why and include the verified checks and
+limits. The maintainer can review and publish a shared copy through the local CLI.
 
 The required `experience` fields are `problem` (≤280 characters), `when_to_use`
 (≤500), `method` (≤12,000), `reuse_reason` (≤500), and `validation` (≤2,000).
