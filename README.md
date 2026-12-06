@@ -4,6 +4,7 @@
 [![PyPI](https://img.shields.io/pypi/v/toolseed)](https://pypi.org/project/toolseed/)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![SimulationDuTe/ToolSeed MCP server](https://glama.ai/mcp/servers/SimulationDuTe/ToolSeed/badges/score.svg)](https://glama.ai/mcp/servers/SimulationDuTe/ToolSeed)
 
 <video src="https://raw.githubusercontent.com/SimulationDuTe/ToolSeed/main/docs/toolseed-tutorial-30s-vertical-1080x1920-60fps-v2.mp4" width="360" controls poster="https://raw.githubusercontent.com/SimulationDuTe/ToolSeed/main/docs/screenshots/toolseed-capabilities.png"></video>
 
