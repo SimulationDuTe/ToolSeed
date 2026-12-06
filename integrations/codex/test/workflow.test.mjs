@@ -181,10 +181,12 @@ test('a long project name is compared in full and can resend its own version', a
   const scoped = {...errorCard, namespace: longNamespace};
   const f = fixture({namespace: longNamespace, search: async () => ({results: [scoped]})});
   try {
-    await f.run(f.event({hook_event_name: 'UserPromptSubmit', prompt: 'resolve the refund window'}));
+    const opening = await f.run(f.event({hook_event_name: 'UserPromptSubmit', prompt: 'resolve the refund window'}));
+    assert.ok(context(opening).includes(`options.namespace=${JSON.stringify(longNamespace)}`));
     const result = await f.run(f.event({tool_name: 'mcp__business__submit_batch',
       tool_response: {error: {code: 'BATCH_EFFECTIVE_WINDOW_REVIEW'}}}));
     assert.match(context(result), /补发入口/);
+    assert.ok(context(result).includes(`options.namespace=${JSON.stringify(longNamespace)}`));
     assert.equal(parsedCards(context(result))[0].version_id, 'ver_one');
   } finally {f.close();}
 });
@@ -992,11 +994,11 @@ const contextCards = text => {
   return line ? JSON.parse(line) : [];
 };
 
-function realFixture() {
+function realFixture(namespace = '') {
   const root = mkdtempSync(join(base, 'codex-real-'));
   const stateDir = join(root, 'state'), logDir = join(root, 'logs'), dataDir = join(root, 'data');
   mkdirSync(dataDir, {recursive: true});
-  const saved = pythonCli(['save', '--data-dir', dataDir], procedure);
+  const saved = pythonCli(['save', '--data-dir', dataDir], {...procedure, context: {namespace}});
   assert.equal(saved.status, 'accepted', JSON.stringify(saved));
   assert.match(saved.capability_id, /^cap_/);
   assert.match(saved.version_id, /^ver_/);
@@ -1004,14 +1006,15 @@ function realFixture() {
   // appeared in the capability material cannot match on its own.
   const probe = pythonCli(['search', '--data-dir', dataDir, '--read-only'], {
     query: `${probeTool} EVALUATION_FAILED`,
-    context: {harnesses: ['codex'], required_tools: [], required_tools_complete: false,
+    context: {namespace, harnesses: ['codex'], required_tools: [], required_tools_complete: false,
       recall: {phase: 'error', tool_hints: [probeTool], error_codes: ['EVALUATION_FAILED']}},
   });
   assert.deepEqual(probe.results, []);
   const hook = input => {
     const result = spawnSync(process.execPath, [hookEntry, '--state-dir', stateDir, '--log-dir', logDir,
       '--python', pythonBin, '--data-dir', dataDir],
-    {cwd: repoRoot, input: JSON.stringify(input), encoding: 'utf8', timeout: 120000});
+    {cwd: repoRoot, env: {...process.env, TOOLSEED_NAMESPACE: namespace},
+      input: JSON.stringify(input), encoding: 'utf8', timeout: 120000});
     assert.equal(result.status, 0, `hook exit ${result.status}: ${result.stderr}`);
     return JSON.parse(result.stdout.trim() || '{}');
   };
@@ -1049,8 +1052,8 @@ function realBudgetFixture() {
     close() {assert.ok(resolve(root).startsWith(resolve(base))); rmSync(root, {recursive: true, force: true});}};
 }
 
-test('real bridge: quiet opening then a structured error recalls the stored procedure', () => {
-  const f = realFixture();
+test('real bridge: project from the environment scopes recall after a quiet opening and error', () => {
+  const f = realFixture('project-alpha');
   try {
     const session = 'real-error', turn = 'turn-1';
     const opening = f.hook({session_id: session, turn_id: turn, hook_event_name: 'UserPromptSubmit',
@@ -1064,6 +1067,7 @@ test('real bridge: quiet opening then a structured error recalls the stored proc
     assert.equal(cards.length, 1);
     assert.equal(cards[0].capability_id, f.saved.capability_id);
     assert.equal(cards[0].version_id, f.saved.version_id);
+    assert.ok(text.includes('options.namespace="project-alpha"'));
   } finally {f.close();}
 });
 

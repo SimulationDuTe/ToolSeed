@@ -404,11 +404,26 @@ ID 直查允许查看条件冲突，但交付会拒绝已知冲突。详细语�
   不写入能力库。
 - 旧版本永不原地改写。新版本只有成为 `ready` 后才替换当前版本指针。
 
+### 项目默认归属与公共发布
+
+为 MCP 服务设置 `toolseed-mcp --namespace project-alpha` 或 `TOOLSEED_NAMESPACE=project-alpha` 后，
+省略 `context.namespace` 的 `toolbox_save` 和 `toolbox_learn` 默认把新方法存进该项目。
+搜索和读取也用同一个默认项目。显式的项目名仍可用于调用，未配置项目的安装沿用
+`namespace`、兼容字段 `workspace`、`global` 的回退顺序。
+Codex Hook 可用同一环境变量或 `--namespace`，DSH 可用同一环境变量或 `recallNamespace`，
+让自动召回与 MCP 写入保持一致。
+
+当一个方法有跨项目复用价值时，Agent 可以说明理由、适用条件和验证结果，建议维护者发布。
+项目 MCP 拒绝新建 `global` 条目。维护者检查步骤、验收条件及项目专属信息，整理出可共享的副本，
+再通过本地 `toolseed save` 或 `toolseed learn` 显式传入 `context.namespace="global"` 发布。
+原项目版本保留。已有公共方法仍可在项目中检索、读取、补充复用观察或提出待审修订。
+
 ## 交付语义
 
 `toolbox_run` 对 `procedure` 只做指引交付：
 
-- 只交付能力未退役/整体隔离时，该能力的当前 `ready` 版本；直接 ID 也不能绕过状态检查。
+- 只交付能力未退役/整体隔离时，该能力的当前 `ready` 版本。单字符串搜索、统一搜索和读取正文都按同一项目范围过滤，ID 和名称适用相同规则。
+- 指定或默认配置项目后可见该项目和 `global`，两者均未提供时只可见 `global`。读取时通过 `options.namespace` 沿用检索的项目；`workspace` 是兼容字段。
 - 返回 `mode: "agent_guided"`、`execution_status: "guidance_delivered"`、
   `task_outcome: "unknown"`、`content_hash`，以及 `when_to_use`、`not_for`、
   `applicability`、`applicability_check`、`verification_summary`。
@@ -817,7 +832,7 @@ node --test integrations/codex/test/*.test.mjs integrations/dsh/test/*.test.mjs 
 python -m unittest discover -s tests -t . -v
 ```
 
-当前 **547 项**测试纳入 Python 全量运行，其中 **546 项通过、1 项跳过**。Node **212 项全部通过**。Python 套件包含宿主打包完整性回归。MCP 集成测试依赖官方 SDK，本地缺少 SDK 时按条件跳过。各轮执行范围可参阅 [修订生效](REVISION-ACTIVATION.md)、[复用后更新](REUSE-UPDATES.md)、[主动召回](PROACTIVE-RECALL.md)、[经验学习](EXPERIENCE-LEARNING.md)、[第一阶段记录](PHASE-ONE.md)、[P1-A 验证说明](P1-A.md)、[管理入口验证](AGENT-INTERFACES.md) 和 [GUI 验证说明](GUI.md)。
+当前 **548 项**测试纳入 Python 全量运行，其中 **547 项通过、1 项跳过**。Node **213 项全部通过**。Python 套件包含宿主打包完整性回归。MCP 集成测试依赖官方 SDK，本地缺少 SDK 时按条件跳过。各轮执行范围可参阅 [修订生效](REVISION-ACTIVATION.md)、[复用后更新](REUSE-UPDATES.md)、[主动召回](PROACTIVE-RECALL.md)、[经验学习](EXPERIENCE-LEARNING.md)、[第一阶段记录](PHASE-ONE.md)、[P1-A 验证说明](P1-A.md)、[管理入口验证](AGENT-INTERFACES.md) 和 [GUI 验证说明](GUI.md)。
 
 测试覆盖以下行为。
 
