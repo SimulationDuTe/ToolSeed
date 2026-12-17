@@ -1,3 +1,4 @@
+<!-- mcp-name: io.github.SimulationDuTe/toolseed -->
 # ToolSeed
 
 [![quality](https://github.com/SimulationDuTe/ToolSeed/actions/workflows/quality.yml/badge.svg)](https://github.com/SimulationDuTe/ToolSeed/actions/workflows/quality.yml)

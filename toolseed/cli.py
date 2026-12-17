@@ -111,6 +111,14 @@ def main(argv: list[str] | None = None) -> int:
     from .management import main as management_main
 
     arguments = list(argv) if argv is not None else sys.argv[1:]
+    if not arguments:
+        # `uvx toolseed` with no arguments starts the MCP server, so MCP
+        # registry clients that install the package by name reach the server
+        # instead of the CLI. Any argument keeps the CLI behavior below.
+        from .mcp_server import main as mcp_main
+
+        mcp_main()
+        return 0
     common = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     common.add_argument("--data-dir")
     common.add_argument("--text", action="store_true")
