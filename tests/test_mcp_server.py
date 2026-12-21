@@ -80,6 +80,60 @@ class MCPServerTest(CoreTest):
         self.assertIn("capabilities", payload)
         self.assertIn("versions", payload)
 
+    def test_stdio_defaults_to_host_project_and_leaves_shared_creation_to_cli(self) -> None:
+        from mcp import Client, StdioServerParameters
+
+        from tests.test_learning import experience
+
+        async def run(params: StdioServerParameters, shared_id: str) -> None:
+            async with Client(params) as client:
+                async def call(name: str, payload: dict) -> dict:
+                    return (await client.call_tool(name, payload)).structured_content or {}
+
+                saved = await call("toolbox_save", {
+                    "candidate": candidate(), "context": {"workspace": "source-working-directory"},
+                })
+                learned = await call("toolbox_learn", {"experience": experience()})
+                for entry in (saved, learned):
+                    self.assertEqual(entry.get("namespace"), "project-alpha", entry)
+                    found = await call("toolbox_search", {"query": entry["capability_id"]})
+                    self.assertEqual(found["results"][0]["capability_id"], entry["capability_id"])
+                    delivered = await call("toolbox_run", {"capability": entry["capability_id"]})
+                    self.assertEqual(delivered.get("capability_id"), entry["capability_id"], delivered)
+
+                shared = await call("toolbox_run", {"capability": shared_id})
+                self.assertTrue(shared.get("ok"), shared)
+                for name, payload in (
+                    ("toolbox_save", {"candidate": candidate(target_capability_id=None)}),
+                    ("toolbox_learn", {"experience": experience()}),
+                ):
+                    blocked = await call(name, {**payload, "context": {"namespace": " global "}})
+                    self.assertEqual(blocked.get("error", {}).get("code"), "POLICY_BLOCKED", blocked)
+                stats = await call("toolbox_stats", {})
+                self.assertEqual(stats["capabilities"]["total"], 3)
+
+        for mode in ("flag", "environment"):
+            with self.subTest(mode=mode):
+                data_dir = self.dir / mode
+                published = subprocess.run(
+                    [sys.executable, "-B", "-X", "utf8", "-m", "toolseed", "save", json.dumps({
+                        "candidate": candidate(manifest={"name": "shared_timeout_method"}),
+                        "context": {"namespace": "global"},
+                    }), "--data-dir", str(data_dir)],
+                    capture_output=True, encoding="utf-8", check=True, timeout=15,
+                )
+                shared = json.loads(published.stdout)
+                self.assertEqual(shared.get("namespace"), "global", shared)
+                args = ["-B", "-m", "toolseed.mcp_server", "--data-dir", str(data_dir)]
+                env = dict(os.environ, TOOLSEED_NAMESPACE="project-alpha")
+                if mode == "flag":
+                    args.extend(["--namespace", " project-alpha "])
+                    env["TOOLSEED_NAMESPACE"] = "other-default"
+                params = StdioServerParameters(
+                    command=sys.executable, args=args, cwd=str(Path.cwd()), env=env,
+                )
+                asyncio.run(run(params, shared["capability_id"]))
+
     def test_search_accepts_array_query_and_host_catalog(self) -> None:
         from mcp import Client
 

@@ -46,7 +46,7 @@ function parseOptions(argv) {
     threshold: Number.isSafeInteger(threshold) && threshold >= 1 && threshold <= 20 ? threshold : 3,
     python: values.python,
     dataDir: values['data-dir'],
-    namespace: values.namespace,
+    namespace: values.namespace ?? process.env.TOOLSEED_NAMESPACE,
     recall: !values['no-recall'],
     learning: !values['no-learning'],
     acceptance: loadAcceptanceConfig(acceptancePath),

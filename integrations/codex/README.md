@@ -55,6 +55,8 @@ toolseed install codex --ref F:/ToolSeed `
 
 可用选项：`--json`、`--no-trust`（由 Codex 正常批准）、`--no-agents-md`、`--mcp-server`、`--node`、`--python`、`--skill-source`、`--hook-script`。Hook 入口另支持 `--no-recall`、`--no-learning`、`--namespace`、`--no-log`。不要把绕过 Hook 信任作为安装方式。
 
+把相同的 `TOOLSEED_NAMESPACE` 提供给 Hook 和 MCP 服务，可让它们默认在同一项目召回、读取和保存。两个入口显式传入的 `--namespace` 分别优先于环境变量。
+
 新建 Codex 会话加载新 Skill / MCP 工具；安装器不重启用户会话。
 
 2026-10-28 起，安装器先只读探测实际 MCP 配置的运行环境，再写适配文件。

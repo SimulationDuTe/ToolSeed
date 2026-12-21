@@ -53,8 +53,25 @@ test('task start actually searches within agent scope and supplies compact candi
   assert.equal(result.startsRequestSeries, true);
   assert.equal(hints(result).length, 1);
   assert.match(hints(result)[0].content[0].text, /cap_one/);
+  assert.match(hints(result)[0].content[0].text, /options\.namespace="workspace-one"/);
   assert.deepEqual(h.records.map(r => r.stage), ['recall_searched', 'recall_proposed', 'recall_prompted']);
   assert.ok(h.calls.every(call => call.name === searchName));
+});
+
+test('project from the environment scopes recall unless the host supplies a namespace', async t => {
+  const previous = process.env.TOOLSEED_NAMESPACE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TOOLSEED_NAMESPACE;
+    else process.env.TOOLSEED_NAMESPACE = previous;
+  });
+  process.env.TOOLSEED_NAMESPACE = ' project-alpha ';
+  const start = user('Export sprite alpha correctly');
+  for (const [configured, scoped] of [['', 'project-alpha'], ['project-beta', 'project-beta']]) {
+    const h = harness({namespace: configured});
+    const result = await h.pre({messages: [start]});
+    assert.equal(h.calls[0].arguments.context.namespace, scoped);
+    assert.ok(hints(result)[0].content[0].text.includes(`options.namespace="${scoped}"`));
+  }
 });
 
 test('empty results, greetings and plugin text add no reminder', async () => {

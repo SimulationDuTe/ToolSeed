@@ -91,9 +91,7 @@ export function reuseHint(server, reuses) {
 
 function supplementalCandidate(cards, rawResults, errorCode, namespace, state) {
   if (typeof errorCode !== 'string' || !errorCode) return undefined;
-  // Match Core's namespace normalization for the configured project value.
-  const configuredNamespace = typeof namespace === 'string' ? namespace.trim() : '';
-  const visible = new Set(configuredNamespace ? [configuredNamespace, 'global'] : ['global']);
+  const visible = new Set(namespace ? [namespace, 'global'] : ['global']);
   return cards.find(card => {
     if (card?.source_kind !== 'procedure'
         || !state.openedProcedures.includes(card.version_id)
@@ -112,6 +110,7 @@ function supplementalCandidate(cards, rawResults, errorCode, namespace, state) {
 
 export async function handleWorkflow(input, options = {}) {
   const {stateDir, logDir, mcpServer = 'toolseed'} = options;
+  const namespace = typeof options.namespace === 'string' ? options.namespace.trim() : '';
   const acceptance = isPlainObject(options.acceptance)
     && typeof options.acceptance.tool === 'string'
     && isPlainObject(options.acceptance.equals)
@@ -194,7 +193,7 @@ export async function handleWorkflow(input, options = {}) {
           body = await Promise.race([Promise.resolve().then(() => search(query, {
             harnesses: ['codex'], operating_systems: [{win32: 'windows', darwin: 'macos', linux: 'linux'}[process.platform] ?? process.platform],
             required_tools: [], required_tools_complete: false,
-            ...(options.namespace ? {namespace: options.namespace} : {}), recall: {phase, ...detail},
+            ...(namespace ? {namespace} : {}), recall: {phase, ...detail},
             ...(catalog.length || hostCatalog.unavailable ? {discovery: {
               sources: ['procedure', 'skill', 'tool'], catalog,
               ...(hostCatalog.unavailable ? {unavailable: ['skill']} : {}),
@@ -213,7 +212,7 @@ export async function handleWorkflow(input, options = {}) {
         const errorCode = Array.isArray(detail.error_codes) ? detail.error_codes[0] : undefined;
         const supplemental = allowSupplemental && phase === 'error' && !state.supplementalSent
           ? supplementalProcedureCard(
-            supplementalCandidate(returned, rawResults, errorCode, options.namespace, state),
+            supplementalCandidate(returned, rawResults, errorCode, namespace, state),
             errorCode, mcpServer)
           : undefined;
         const delivered = cards;
@@ -224,7 +223,7 @@ export async function handleWorkflow(input, options = {}) {
         } else if (supplemental) {
           supplementDeferred = true;
         }
-        if (delivered.length) hint = recallHint(delivered, phase, mcpServer);
+        if (delivered.length) hint = recallHint(delivered, phase, mcpServer, namespace);
         if (!delivered.length && !supplementDeferred) {
           log('recall_searched', {phase, candidate_count: 0});
           return;
@@ -256,7 +255,7 @@ export async function handleWorkflow(input, options = {}) {
       function finalizeSupplement() {
         if (!pendingSupplement) return;
         const {supplemental, errorCode, phase, delivered} = pendingSupplement;
-        const short = supplementalHint(supplemental, errorCode, mcpServer);
+        const short = supplementalHint(supplemental, errorCode, mcpServer, namespace);
         // The hook may append another context after workflow returns (for
         // example the L1 opportunity hint at --threshold 1). Budget the exact
         // final response, including that suffix and its separator, before

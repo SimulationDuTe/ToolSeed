@@ -47,6 +47,17 @@ class NamespaceTest(CoreTest):
             {global_save["capability_id"], project_save["capability_id"]},
         )
 
+        project_id = project_save["capability_id"]
+        for query in (project_id, [project_id]):
+            with self.subTest(query=query):
+                self.assertEqual(self.core.toolbox_search(query)["results"], [])
+                outside = self.core.toolbox_search(query, {"namespace": "project-b"})
+                self.assertEqual(outside["results"], [])
+                results = self.core.toolbox_search(query, {"workspace": " project-a "})
+                self.assertEqual(
+                    [card["capability_id"] for card in results["results"]], [project_id]
+                )
+
     def test_exact_duplicate_detection_is_namespace_scoped(self) -> None:
         first = self.core.toolbox_save(candidate(), "global")
         second = self.core.toolbox_save(
@@ -70,7 +81,7 @@ class NamespaceTest(CoreTest):
         )
         self.assertEqual(project["possible_duplicates"], [])
 
-    def test_run_by_name_uses_namespace_scope(self) -> None:
+    def test_run_by_name_and_id_use_namespace_scope(self) -> None:
         global_save = self.core.toolbox_save(candidate(), "global")
         project_save = self.core.toolbox_save(
             candidate(manifest={"name": "project_timeout_method"}),
@@ -78,17 +89,23 @@ class NamespaceTest(CoreTest):
             context={"namespace": "project-a"},
         )
 
-        global_run = self.core.toolbox_run(
-            "triage_api_timeout", options={"namespace": "project-a"}
-        )
-        self.assertEqual(global_run["capability_id"], global_save["capability_id"])
+        for name, saved in (
+            ("triage_api_timeout", global_save),
+            ("project_timeout_method", project_save),
+        ):
+            for reference in (name, saved["capability_id"]):
+                result = self.core.toolbox_run(reference, options={"namespace": "project-a"})
+                self.assertEqual(result.get("capability_id"), saved["capability_id"], result)
 
-        project_run = self.core.toolbox_run(
-            "project_timeout_method", options={"namespace": "project-a"}
-        )
-        self.assertEqual(project_run["capability_id"], project_save["capability_id"])
-
-        outside = self.core.toolbox_run(
-            "project_timeout_method", options={"namespace": "project-b"}
-        )
-        self.assertEqual(outside["error"]["code"], "CAPABILITY_NOT_FOUND")
+        for reference in ("project_timeout_method", project_save["capability_id"]):
+            for options in (None, {"namespace": "project-b"}):
+                with self.subTest(reference=reference, options=options):
+                    outside = self.core.toolbox_run(reference, options=options)
+                    self.assertEqual(
+                        outside.get("error", {}).get("code"), "CAPABILITY_NOT_FOUND", outside
+                    )
+        self.assertEqual(self.core.toolbox_stats()["delivery"]["count"], 4)
+        failure_targets = self.core.store.db.execute(
+            "SELECT capability_id FROM evidence_events WHERE event_type='tool_call_failed'"
+        ).fetchall()
+        self.assertEqual([row["capability_id"] for row in failure_targets], [None] * 4)

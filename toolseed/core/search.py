@@ -34,6 +34,7 @@ from .knowledge import version_structure
 from .manifest import CandidateError
 from .recall import match_recall, normalize_recall
 from .registry import STATUS_READY, Registry
+from .service_support import context_namespace, namespace_scope
 from .storage import Store
 
 DEFAULT_RESULTS = 3
@@ -96,9 +97,9 @@ class Search:
                 return error_response(exc.code, exc.message)
             return self._unified(questions, discovery, context, recall=recall,
                                  host_catalog_kinds=host_catalog_kinds)
-        namespaces = self._namespaces(context)
+        namespaces = namespace_scope(context_namespace(context))
 
-        direct = self._direct_lookup(query.strip()) if recall is None else None
+        direct = self._direct_lookup(query.strip(), namespaces) if recall is None else None
         if direct is not None:
             return {"results": [self._card(*direct, context=context)]}
 
@@ -209,7 +210,7 @@ class Search:
         per_question: list[list[dict[str, Any]]],
         matched: dict[str, int],
     ) -> None:
-        namespaces = self._namespaces(context)
+        namespaces = namespace_scope(context_namespace(context))
         groups = [lookup_terms(question, recall) for question in questions]
         merged_groups: dict[str, set[str]] = {}
         for group in groups:
@@ -240,12 +241,10 @@ class Search:
             directs = {}
         else:
             for position, question in enumerate(questions):
-                direct = self._direct_lookup(question.strip())
+                direct = self._direct_lookup(question.strip(), namespaces)
                 if direct is None:
                     continue
                 capability, version = direct
-                if capability["namespace"] not in namespaces:
-                    continue
                 manifest = json.loads(version["manifest_json"])
                 if not self._applicability_compatible(manifest, context):
                     continue
@@ -398,16 +397,8 @@ class Search:
                 capability["created_at"], version["version_id"])
 
     # -- internals --------------------------------------------------------
-    @staticmethod
-    def _namespaces(context: dict[str, Any]) -> tuple[str, ...]:
-        current = context.get("namespace") or context.get("workspace")
-        if isinstance(current, str) and current.strip():
-            namespace = current.strip()
-            return ("global",) if namespace == "global" else ("global", namespace)
-        return ("global",)
-
-    def _direct_lookup(self, text: str) -> tuple[Any, Any] | None:
-        capability = self.registry.get_capability(text)
+    def _direct_lookup(self, text: str, namespaces: tuple[str, ...]) -> tuple[Any, Any] | None:
+        capability = self.registry.get_capability(text, namespaces=namespaces)
         if capability is None:
             return None
         if capability["archived_at"] or capability["quarantined_at"]:
